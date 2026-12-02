@@ -1,8 +1,5 @@
-# Local user settings & binaries
+# Local user settings
 WinterIsComing/
-/WinterIsComing.exe
-send exe/
-*.exe
 
 # Windows build output
 WINTER_IS_COMING-main/windows/bin/
