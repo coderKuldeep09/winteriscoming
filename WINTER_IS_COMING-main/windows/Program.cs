@@ -469,6 +469,14 @@ sealed class SnowWorld
     public bool MouseSweepOn = true;
     public int MouseTrailMode = 2;   // 0=None, 1=Snowdust, 2=Sparkles (gold dust), 3=Bubbles
     public int LayerLevel = 1;       // 0=Thin, 1=Normal, 2=Thick, 3=Deep
+    public int SplashLevel = 2;      // 0=Off, 1=Low, 2=Normal, 3=High
+    static readonly (int wBursts, int wDrops, float wProb, int sMax, float sProb, int lMax)[] SplashPresets =
+    {
+        (0, 0, 0.00f, 0, 0.00f, 0),  // 0: Off
+        (1, 1, 0.35f, 1, 0.30f, 1),  // 1: Low
+        (2, 2, 0.60f, 2, 0.50f, 1),  // 2: Normal
+        (4, 3, 1.00f, 3, 0.90f, 2),  // 3: High
+    };
     public float LayerScale => LayerLevel switch { 0 => 0.55f, 2 => 1.75f, 3 => 2.6f, _ => 1.0f };
     public bool DimmerOn = false;
     public float DimmerStrength = 0.35f;
@@ -887,6 +895,7 @@ sealed class SnowWorld
         bool canBrushSnow = !SnowballsOn || (activeBall == null && (MathF.Abs(vmy) > 280f || MathF.Abs(vmx) > 420f));
         float vx = Math.Clamp(vmx * 0.25f, -320, 320), vy = Math.Clamp(vmy * 0.15f - 30f, -220, 90);
         float clumpIgnore = surfaceId == GroundId ? 2.5f : 0.45f;
+        var sp = SplashPresets[Math.Clamp(SplashLevel, 0, 3)];
         int waterSplashed = 0, leafSpawned = 0, snowSpawned = 0;
 
         for (int c = c0; c <= c1; c++)
@@ -898,9 +907,9 @@ sealed class SnowWorld
                 p.W[c] -= takenW;
                 if (p.W[c] < 0.10f) p.W[c] = 0;
                 p.WaterDirty = true;
-                if (waterSplashed < 6)
+                if (waterSplashed < sp.wBursts && Rnd.F(0, 1) < sp.wProb)
                 {
-                    SpawnWaterSwipe(p.ColX(c), p.TopY - p.W[c], vx, vy, 3, addRipple: waterSplashed == 0);
+                    SpawnWaterSwipe(p.ColX(c), p.TopY - p.W[c], vx, vy, sp.wDrops, addRipple: waterSplashed == 0);
                     waterSplashed++;
                 }
             }
@@ -908,7 +917,7 @@ sealed class SnowWorld
             {
                 p.L[c] = MathF.Max(0, p.L[c] - 1.8f);
                 p.LeafDirty = true;
-                if (leafSpawned < 2)
+                if (leafSpawned < sp.lMax)
                 {
                     SpawnSweptLeaf(p.ColX(c), p.TopY - p.L[c] - 2f, vx * 0.6f + Rnd.F(-30, 30), vy * 0.7f, p.LeafIsPink, surfaceId);
                     leafSpawned++;
@@ -919,7 +928,7 @@ sealed class SnowWorld
                 float take = MathF.Min(p.H[c], 2.5f);
                 p.H[c] -= take;
                 p.Dirty = true;
-                if (snowSpawned < 4 && take > 0.3f && Flakes.Count < Cfg.MaxClumps + Cfg.TargetFlakes)
+                if (snowSpawned < sp.sMax && take > 0.3f && Rnd.F(0, 1) < sp.sProb && Flakes.Count < Cfg.MaxClumps + Cfg.TargetFlakes)
                 {
                     SpawnClump(p.ColX(c), p.TopY - p.H[c], vx + Rnd.F(-40, 40), vy - Rnd.F(-15, 35), surfaceId, clumpIgnore);
                     snowSpawned++;
@@ -2040,10 +2049,14 @@ sealed class SnowWorld
     void SpillBladeSnow(Pile p, long surfaceId)
     {
         if (Crane.BladeSnow <= 0.05f) { Crane.BladeSnow = 0; return; }
+        int lvl = Math.Clamp(SplashLevel, 0, 3);
+        if (lvl == 0) { Crane.BladeSnow = 0; return; }
         float spillX = Crane.Dir > 0 ? p.MinX + p.Width + 6f : p.MinX - 6f;
         float spillY = p.TopY - 4f;
         float ignoreDur = surfaceId == GroundId ? 2.5f : 0.45f;
-        int cnt = Math.Clamp((int)(4 + Crane.BladeSnow * 0.65f), 4, 24);
+        float scaleCnt = lvl == 1 ? 0.35f : (lvl == 2 ? 0.65f : 1.0f);
+        int maxCnt = lvl == 1 ? 6 : (lvl == 2 ? 12 : 22);
+        int cnt = Math.Clamp((int)((2 + Crane.BladeSnow * 0.55f) * scaleCnt), 2, maxCnt);
         for (int k = 0; k < cnt; k++)
             SpawnClump(spillX + Rnd.F(-4, 4), spillY - Rnd.F(0, 10),
                        Crane.Dir * Rnd.F(35, 95), Rnd.F(-10, 35), surfaceId, ignoreDur);
@@ -2061,6 +2074,8 @@ sealed class SnowWorld
         {
             bool dirty = false;
             float clumpIgnore = surfaceId == GroundId ? 2.5f : 0.45f;
+            var sp = SplashPresets[Math.Clamp(SplashLevel, 0, 3)];
+            int maxW = Math.Min(sp.wBursts, 2), maxS = Math.Min(sp.sMax, 2);
             int waterSplashed = 0, leafSpawned = 0, snowSpawned = 0;
             for (int c = c0; c <= c1; c++)
             {
@@ -2071,9 +2086,9 @@ sealed class SnowWorld
                     p.W[c] -= takenW;
                     if (p.W[c] < 0.08f) p.W[c] = 0;
                     p.WaterDirty = true;
-                    if (waterSplashed < 3)
+                    if (waterSplashed < maxW && Rnd.F(0, 1) < sp.wProb)
                     {
-                        SpawnWaterSwipe(newBlade + Crane.Dir * 2f, p.TopY - p.W[c], Crane.Dir * 115f, -35f, 3, addRipple: waterSplashed == 0);
+                        SpawnWaterSwipe(newBlade + Crane.Dir * 2f, p.TopY - p.W[c], Crane.Dir * 115f, -35f, sp.wDrops, addRipple: waterSplashed == 0);
                         waterSplashed++;
                     }
                 }
@@ -2081,7 +2096,7 @@ sealed class SnowWorld
                 {
                     p.L[c] = 0;
                     p.LeafDirty = true;
-                    if (leafSpawned < 2)
+                    if (leafSpawned < sp.lMax)
                     {
                         SpawnSweptLeaf(newBlade + Crane.Dir * 2f, p.TopY - 3f, Crane.Dir * Rnd.F(55, 115), -Rnd.F(25, 65), p.LeafIsPink, surfaceId);
                         leafSpawned++;
@@ -2092,14 +2107,14 @@ sealed class SnowWorld
                 p.H[c] = 0;
                 Crane.BladeSnow += taken;
                 dirty = true;
-                if (snowSpawned < 2 && taken > 0.35f && Rnd.F(0, 1) < 0.55f && Flakes.Count < Cfg.MaxClumps + Cfg.TargetFlakes)
+                if (snowSpawned < maxS && taken > 0.35f && Rnd.F(0, 1) < sp.sProb && Flakes.Count < Cfg.MaxClumps + Cfg.TargetFlakes)
                 {
                     SpawnClump(newBlade + Crane.Dir * 3f, p.TopY - 3f, Crane.Dir * Rnd.F(35, 105), Rnd.F(-45, 35), surfaceId, clumpIgnore);
                     snowSpawned++;
                 }
             }
             if (dirty) p.Dirty = true;
-            if (dirty && Crane.BladeSnow > 1.5f && snowSpawned == 0 && Rnd.F(0, 1) < 0.45f && Flakes.Count < Cfg.MaxClumps + Cfg.TargetFlakes)
+            if (dirty && Crane.BladeSnow > 1.5f && snowSpawned == 0 && sp.sMax > 0 && Rnd.F(0, 1) < sp.sProb * 0.7f && Flakes.Count < Cfg.MaxClumps + Cfg.TargetFlakes)
                 SpawnClump(newBlade + Crane.Dir * 3f, p.TopY - 4f, Crane.Dir * Rnd.F(30, 85), Rnd.F(-40, 30), surfaceId, clumpIgnore);
         }
 
@@ -3492,6 +3507,7 @@ static unsafe class Program
         int savedLook = SettingInt("winLook", 0);
         int savedTrail = SettingInt("trail", 2);
         int savedLayer = SettingInt("layerWidth", 1);
+        int savedSplash = SettingInt("sweepSplash", 2);
         int savedDim = SettingInt("dimLevel", 1);
         int savedAmt = SettingInt("amount", 260);
         Cfg.TargetFlakes = savedAmt is 120 or 260 or 500 ? savedAmt : 260;
@@ -3502,6 +3518,7 @@ static unsafe class Program
             SnowballsOn = SettingDefaultTrue("snowballs"),
             WindowShakeOn = SettingDefaultTrue("winShake"),
             MouseTrailMode = Math.Clamp(savedTrail, 0, 3),
+            SplashLevel = Math.Clamp(savedSplash, 0, 3),
             MouseSweepOn = SettingDefaultTrue("mouseSweep"),
             DimmerOn = Setting("dimmer"),
             DimmerStrength = savedDim == 0 ? 0.20f : (savedDim == 2 ? 0.55f : 0.35f),
@@ -4296,39 +4313,46 @@ static unsafe class Program
         }
         else if (activeTab == 1) // Reactions
         {
-            DrawToggleRow(b, 12f, 54f, PopLogicalW - 24f, 40f, "sweep", "Mouse Sweep / Clear Everything", world.MouseSweepOn, null, () =>
+            DrawToggleRow(b, 12f, 50f, PopLogicalW - 24f, 36f, "sweep", "Mouse Sweep / Clear Everything", world.MouseSweepOn, null, () =>
             {
                 world.MouseSweepOn = !world.MouseSweepOn;
                 SaveSetting("mouseSweep", world.MouseSweepOn);
             });
-            DrawToggleRow(b, 12f, 100f, PopLogicalW - 24f, 40f, "balls", "Snowballs & Snowmen", world.SnowballsOn, null, () =>
+            DrawToggleRow(b, 12f, 92f, PopLogicalW - 24f, 36f, "balls", "Snowballs & Snowmen", world.SnowballsOn, null, () =>
             {
                 world.SnowballsOn = !world.SnowballsOn;
                 SaveSetting("snowballs", world.SnowballsOn);
             });
-            DrawToggleRow(b, 12f, 146f, PopLogicalW - 24f, 40f, "shake", "Shake snow when dragging windows", world.WindowShakeOn, null, () =>
+            DrawToggleRow(b, 12f, 134f, PopLogicalW - 24f, 36f, "shake", "Shake snow when dragging windows", world.WindowShakeOn, null, () =>
             {
                 world.WindowShakeOn = !world.WindowShakeOn;
                 SaveSetting("winShake", world.WindowShakeOn);
             });
 
-            AddText(12f, 202f, PopLogicalW - 24f, 16f, "MOUSE TRAIL EFFECT", GdiColor(170, 172, 188), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            DrawSegmented(b, 12f, 224f, PopLogicalW - 24f, 36f, "trail", new[] { "None", "Snowdust", "Sparkles", "Bubbles" }, world.MouseTrailMode, idx =>
+            AddText(12f, 180f, PopLogicalW - 24f, 16f, "MOUSE TRAIL EFFECT", GdiColor(170, 172, 188), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawSegmented(b, 12f, 200f, PopLogicalW - 24f, 32f, "trail", new[] { "None", "Snowdust", "Sparkles", "Bubbles" }, world.MouseTrailMode, idx =>
             {
                 world.MouseTrailMode = idx;
                 SaveSettingRaw("trail", idx.ToString());
             });
 
-            AddText(12f, 272f, PopLogicalW - 24f, 16f, "SNOW & WATER LAYER", GdiColor(170, 172, 188), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            DrawSegmented(b, 12f, 294f, PopLogicalW - 24f, 36f, "layerw", new[] { "Thin", "Normal", "Thick", "Deep" }, world.LayerLevel, idx =>
+            AddText(12f, 242f, PopLogicalW - 24f, 16f, "SNOW & WATER LAYER", GdiColor(170, 172, 188), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawSegmented(b, 12f, 262f, PopLogicalW - 24f, 32f, "layerw", new[] { "Thin", "Normal", "Thick", "Deep" }, world.LayerLevel, idx =>
             {
                 world.SetLayerLevel(idx);
                 SaveSettingRaw("layerWidth", idx.ToString());
             });
 
-            DrawCard(b, 12f, 344f, PopLogicalW - 24f, 38f, 10, false, "clr_r");
-            AddText(12f, 344f, PopLogicalW - 24f, 38f, "Clear Snow, Water & Leaves", GdiColor(240, 242, 250), fontSemi);
-            popHits.Add((12f, 344f, PopLogicalW - 24f, 38f, "clr_r", () => { EndDrag(); world.ClearAll(); }));
+            AddText(12f, 304f, PopLogicalW - 24f, 16f, "SWEEP SPLASH AMOUNT", GdiColor(170, 172, 188), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawSegmented(b, 12f, 324f, PopLogicalW - 24f, 32f, "splash", new[] { "Off", "Low", "Normal", "High" }, world.SplashLevel, idx =>
+            {
+                world.SplashLevel = idx;
+                SaveSettingRaw("sweepSplash", idx.ToString());
+            });
+
+            DrawCard(b, 12f, 368f, PopLogicalW - 24f, 36f, 10, false, "clr_r");
+            AddText(12f, 368f, PopLogicalW - 24f, 36f, "Clear Snow, Water & Leaves", GdiColor(240, 242, 250), fontSemi);
+            popHits.Add((12f, 368f, PopLogicalW - 24f, 36f, "clr_r", () => { EndDrag(); world.ClearAll(); }));
         }
         else if (activeTab == 2) // Companion (Snow Vehicles!)
         {
