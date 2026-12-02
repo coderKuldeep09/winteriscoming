@@ -31,7 +31,7 @@ static class Cfg
     public const float PollInterval = 1f / 30f;    // how often window positions are checked (s)
     public const int MaxClumps = 900;              // max number of falling snow clumps at once
     public const float FallSpeed = 1.5f;           // falling speed multiplier
-    public const bool FlakesInFront = true;        // some of the smallest flakes fall in front of windows
+    public const bool FlakesInFront = false;       // keep weather particles behind/outside open app windows
     public const float InFrontFraction = 0.4f;     // share of the smallest layer that falls in front
     public const int FrameMs = 16;                 // timer interval (~60 fps)
     public const float BallStartRadius = 3;        // a new snowball starts this small
@@ -575,7 +575,7 @@ sealed class SnowWorld
             case SceneKind.Rain:
             case SceneKind.Storm:
                 bool storm = eff == SceneKind.Storm;
-                f.InFront = Rnd.F(0, 1) < 0.08f;
+                f.InFront = false;
                 f.Size = Rnd.F(storm ? 12f : 9f, storm ? 20f : 15f);
                 f.Vx = Rnd.F(storm ? 120f : 35f, storm ? 190f : 65f);
                 f.Vy = Rnd.F(storm ? 560f : 440f, storm ? 780f : 640f);
@@ -611,7 +611,7 @@ sealed class SnowWorld
                     f.Vy = Rnd.F(140f, 240f);
                     f.Size = Rnd.F(18f, 28f);
                     f.Alpha = 0.92f;
-                    f.InFront = true;
+                    f.InFront = false;
                 }
                 else
                 {
@@ -650,7 +650,7 @@ sealed class SnowWorld
                 f.Vx = Rnd.F(-16f, 16f);
                 f.Vy = -Rnd.F(36f, 76f);
                 f.Alpha = Rnd.F(0.62f, 0.88f);
-                f.InFront = true;
+                f.InFront = false;
                 int bc = (int)Rnd.F(0, 5);
                 (f.R, f.G, f.B) = bc switch
                 {
@@ -667,7 +667,7 @@ sealed class SnowWorld
                 f.Vx = Rnd.F(-24f, 24f);
                 f.Vy = Rnd.F(-16f, 16f);
                 f.Alpha = Rnd.F(0.55f, 0.95f);
-                f.InFront = true;
+                f.InFront = false;
                 f.SwayFreq = Rnd.F(1.5f, 3.6f);
                 f.R = 0.85f; f.G = 1.0f; f.B = 0.32f;
                 break;
@@ -795,7 +795,7 @@ sealed class SnowWorld
         f.IsSplash = false;
         f.Resting = false;
         f.RestSurfaceId = -1;
-        f.InFront = true;
+        f.InFront = false;
         f.Layer = 2;
         f.IgnoreId = -1;
         f.Life = mode == 3 ? 1.0f : 0.65f;
@@ -1009,18 +1009,22 @@ sealed class SnowWorld
         if (StormFlash > 0) StormFlash = MathF.Max(0, StormFlash - dt * 2.6f);
         if (MouseTrailMode > 0 && EffectiveScene != SceneKind.Off && !float.IsNaN(lastTrailX))
         {
-            float ddx = mx - lastTrailX, ddy = my - lastTrailY;
-            float dist = MathF.Sqrt(ddx * ddx + ddy * ddy);
-            if (dist >= 7f)
+            if (!IsPointInWindow(mx, my))
             {
-                int steps = Math.Min(5, (int)(dist / 8f));
-                for (int s = 1; s <= steps; s++)
+                float ddx = mx - lastTrailX, ddy = my - lastTrailY;
+                float dist = MathF.Sqrt(ddx * ddx + ddy * ddy);
+                if (dist >= 7f)
                 {
-                    float u = s / (float)steps;
-                    SpawnTrail(lastTrailX + ddx * u, lastTrailY + ddy * u, MouseTrailMode);
+                    int steps = Math.Min(5, (int)(dist / 8f));
+                    for (int s = 1; s <= steps; s++)
+                    {
+                        float u = s / (float)steps;
+                        SpawnTrail(lastTrailX + ddx * u, lastTrailY + ddy * u, MouseTrailMode);
+                    }
+                    lastTrailX = mx; lastTrailY = my;
                 }
-                lastTrailX = mx; lastTrailY = my;
             }
+            else { lastTrailX = mx; lastTrailY = my; }
         }
         else { lastTrailX = mx; lastTrailY = my; }
 
@@ -1824,6 +1828,16 @@ sealed class SnowWorld
     static float SmoothStep(float u) { u = Math.Clamp(u, 0, 1); return u * u * (3 - 2 * u); }
     static float Lerp(float a, float b, float u) => a + (b - a) * u;
 
+    public bool IsPointInWindow(float x, float y, float pad = 0f)
+    {
+        for (int i = 0; i < Order.Count; i++)
+        {
+            var r = Order[i];
+            if (x >= r.L + pad && x < r.R - pad && y >= r.T + pad && y < r.B - pad) return true;
+        }
+        return false;
+    }
+
     bool IsPointOccluded(float x, float y, int orderIndex)
     {
         if (x < 0 || x > W || y < 0) return true;
@@ -2560,12 +2574,28 @@ unsafe static class Render
         };
     }
 
-    static void FillDim(uint* buf, int bw, int bh, float alpha, float cr = 0.02f, float cg = 0.02f, float cb = 0.05f)
+    static uint DimPacked(float alpha, float cr = 0.02f, float cg = 0.02f, float cb = 0.05f)
     {
         uint a = (uint)Math.Clamp(alpha * 255f, 0, 255);
         uint r = (uint)(cr * a), g = (uint)(cg * a), b = (uint)(cb * a);
-        uint packed = (a << 24) | (r << 16) | (g << 8) | b;
-        new Span<uint>(buf, bw * bh).Fill(packed);
+        return (a << 24) | (r << 16) | (g << 8) | b;
+    }
+
+    static void FillDim(uint* buf, int bw, int bh, float alpha, float cr = 0.02f, float cg = 0.02f, float cb = 0.05f)
+    {
+        new Span<uint>(buf, bw * bh).Fill(DimPacked(alpha, cr, cg, cb));
+    }
+
+    static uint FlashlightPixel(int x, int y, float mx, float my, float rad, float baseAlpha)
+    {
+        float inv = 1f / MathF.Max(1f, rad);
+        float dx = (x + 0.5f - mx) * inv;
+        float dy = (y + 0.5f - my) * inv;
+        float d = MathF.Sqrt(dx * dx + dy * dy);
+        if (d >= 1f) return ((uint)Math.Clamp(baseAlpha * 255f, 0, 255)) << 24;
+        float u = d < 0.35f ? 0f : (d - 0.35f) / 0.65f;
+        float a = baseAlpha * u * u * (3 - 2 * u);
+        return ((uint)(a * 255f)) << 24;
     }
 
     static void DrawFlashlight(uint* buf, int bw, int bh, float mx, float my, float rad, float baseAlpha)
@@ -2575,20 +2605,48 @@ unsafe static class Render
         new Span<uint>(buf, bw * bh).Fill(dark);
         int x0 = Math.Max(0, (int)MathF.Floor(mx - rad)), x1 = Math.Min(bw - 1, (int)MathF.Ceiling(mx + rad));
         int y0 = Math.Max(0, (int)MathF.Floor(my - rad)), y1 = Math.Min(bh - 1, (int)MathF.Ceiling(my + rad));
-        float inv = 1f / MathF.Max(1f, rad);
         for (int y = y0; y <= y1; y++)
         {
-            float dy = (y + 0.5f - my) * inv;
             uint* row = buf + (long)y * bw;
             for (int x = x0; x <= x1; x++)
+                row[x] = FlashlightPixel(x, y, mx, my, rad, baseAlpha);
+        }
+    }
+
+    // Clear weather animations inside open app window frames so effects only appear outside apps
+    static void MaskOpenWindows(uint* buf, int bw, int bh, SnowWorld w, float s)
+    {
+        if (w.Order.Count == 0) return;
+        bool flashlight = w.WinLook == WindowLook.Flashlight;
+        float flBase = w.DimmerOn ? MathF.Max(0.65f, w.DimmerStrength + 0.25f) : 0.62f;
+        float flMx = w.MouseX * s, flMy = w.MouseY * s, flRad = 145f * s;
+        uint dim = w.DimmerOn ? DimPacked(w.DimmerStrength) : 0u;
+
+        for (int i = 0; i < w.Order.Count; i++)
+        {
+            var r = w.Order[i];
+            int x0 = Math.Max(0, (int)MathF.Floor(r.L * s));
+            int x1 = Math.Min(bw - 1, (int)MathF.Ceiling(r.R * s) - 1);
+            int y0 = Math.Max(0, (int)MathF.Floor(r.T * s));
+            int y1 = Math.Min(bh - 1, (int)MathF.Ceiling(r.B * s) - 1);
+            if (x0 > x1 || y0 > y1) continue;
+            int len = x1 - x0 + 1;
+            for (int y = y0; y <= y1; y++)
             {
-                float dx = (x + 0.5f - mx) * inv;
-                float d = MathF.Sqrt(dx * dx + dy * dy);
-                if (d >= 1f) continue;
-                float u = d < 0.35f ? 0f : (d - 0.35f) / 0.65f;
-                float a = baseAlpha * u * u * (3 - 2 * u);
-                uint pa = (uint)(a * 255f);
-                row[x] = pa << 24;
+                uint* row = buf + (long)y * bw;
+                if (flashlight)
+                {
+                    for (int x = x0; x <= x1; x++)
+                        row[x] = FlashlightPixel(x, y, flMx, flMy, flRad, flBase);
+                }
+                else if (w.DimmerOn)
+                {
+                    new Span<uint>(row + x0, len).Fill(dim);
+                }
+                else
+                {
+                    new Span<uint>(row + x0, len).Clear();
+                }
             }
         }
     }
@@ -2766,6 +2824,17 @@ unsafe static class Render
         }
     }
 
+    static void DrawParticles(uint* buf, int bw, int bh, SnowWorld w, float s, bool foreground)
+    {
+        foreach (var f in w.Flakes)
+        {
+            bool isFg = f.Clump || f.IsSplash || f.Layer == 2;
+            if (isFg != foreground) continue;
+            float pad = f.Kind is SceneKind.Stars or SceneKind.Fireflies ? f.Size * 3f : f.Size * 1.5f;
+            if (!w.IsPointInWindow(f.X, f.Y, pad)) DrawParticle(buf, bw, bh, f, w.Time, s);
+        }
+    }
+
     public static void World(uint* buf, int bw, int bh, SnowWorld w, float s)
     {
         if (w.WinLook == WindowLook.Flashlight)
@@ -2819,9 +2888,10 @@ unsafe static class Render
             }
         }
 
+        DrawParticles(buf, bw, bh, w, s, foreground: false);
+        DrawParticles(buf, bw, bh, w, s, foreground: true);
+        MaskOpenWindows(buf, bw, bh, w, s);
         DrawWindowBorders(buf, bw, bh, w, s);
-
-        foreach (var f in w.Flakes) if (!f.Clump && !f.IsSplash && f.Layer < 2) DrawParticle(buf, bw, bh, f, w.Time, s);
         foreach (var p in w.Piles.Values) Pile(buf, bw, bh, p, w.Time, s);
         Pile(buf, bw, bh, w.Ground, w.Time, s);
         foreach (var rp in w.Ripples) DrawRipple(buf, bw, bh, rp, s);
@@ -2831,7 +2901,6 @@ unsafe static class Render
         foreach (var b in w.Balls) if (!b.Hidden) drawOrder.Add(b);
         drawOrder.Sort((a, b) => a.Dragging != b.Dragging ? (a.Dragging ? 1 : -1) : b.Y.CompareTo(a.Y));
         foreach (var b in drawOrder) Ball(buf, bw, bh, b, s);
-        foreach (var f in w.Flakes) if (f.Clump || f.IsSplash || f.Layer == 2) DrawParticle(buf, bw, bh, f, w.Time, s);
         if (w.CraneOn) Crane(buf, bw, bh, w, s);
     }
 
