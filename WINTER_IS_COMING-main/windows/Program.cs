@@ -97,32 +97,44 @@ struct SplashRipple
 sealed class Pile
 {
     public float MinX, TopY;                  // TopY = the edge the snow/water sits on
-    public readonly float Width, MaxH, WaterMaxH;
+    public readonly float Width, BaseMaxH;
+    public float MaxH, WaterMaxH;
     public readonly float[] H, Caps;          // current snow height / max snow height per column
     public readonly float[] W, WaterCaps;     // current water puddle height / max water height
     public readonly float[] L, LeafCaps;      // current autumn leaf / blossom petal drift height
     public readonly bool[] Occ;               // column hidden behind a window in front
     public bool Dirty, WaterDirty, LeafDirty, LeafIsPink;
 
-    public Pile(float minX, float topY, float width, float maxH)
+    public Pile(float minX, float topY, float width, float maxH, float layerScale = 1f)
     {
-        MinX = minX; TopY = topY; Width = width; MaxH = maxH;
-        WaterMaxH = MathF.Min(maxH * 0.35f, 5.5f);
-        float leafMaxH = MathF.Min(maxH * 0.45f, 7.5f);
+        MinX = minX; TopY = topY; Width = width; BaseMaxH = maxH;
         int n = Math.Max(1, (int)MathF.Ceiling(width / Cfg.ColW));
         H = new float[n]; Caps = new float[n];
         W = new float[n]; WaterCaps = new float[n];
         L = new float[n]; LeafCaps = new float[n];
         Occ = new bool[n];
+        ApplyLayerScale(layerScale);
+    }
+
+    public void ApplyLayerScale(float layerScale)
+    {
+        float sc = Math.Clamp(layerScale, 0.35f, 3.5f);
+        MaxH = BaseMaxH * sc;
+        WaterMaxH = MathF.Min(BaseMaxH * 0.35f, 5.5f) * sc;
+        float leafMaxH = MathF.Min(BaseMaxH * 0.45f, 7.5f) * sc;
+        int n = H.Length;
         for (int i = 0; i < n; i++)
         {
             float edgeDist = MathF.Min(i + 0.5f, n - i - 0.5f) * Cfg.ColW;
-            float t = MathF.Min(1, edgeDist / (maxH * 2.2f));
-            Caps[i] = maxH * MathF.Sqrt(t);   // taper at both ends so it looks rounded
+            float t = MathF.Min(1, edgeDist / (MaxH * 2.2f));
+            Caps[i] = MaxH * MathF.Sqrt(t);   // taper at both ends so it looks rounded
+            if (H[i] > Caps[i]) { H[i] = Caps[i]; Dirty = true; }
             float wt = MathF.Min(1, edgeDist / (WaterMaxH * 3.0f));
             WaterCaps[i] = WaterMaxH * MathF.Sqrt(wt);
+            if (W[i] > WaterCaps[i]) { W[i] = WaterCaps[i]; WaterDirty = true; }
             float lt = MathF.Min(1, edgeDist / (leafMaxH * 2.5f));
             LeafCaps[i] = leafMaxH * MathF.Sqrt(lt);
+            if (L[i] > LeafCaps[i]) { L[i] = LeafCaps[i]; LeafDirty = true; }
         }
     }
 
@@ -448,6 +460,8 @@ sealed class SnowWorld
     public bool WindowShakeOn = true;
     public bool MouseSweepOn = true;
     public int MouseTrailMode = 2;   // 0=None, 1=Snowdust, 2=Sparkles (gold dust), 3=Bubbles
+    public int LayerLevel = 1;       // 0=Thin, 1=Normal, 2=Thick, 3=Deep
+    public float LayerScale => LayerLevel switch { 0 => 0.55f, 2 => 1.75f, 3 => 2.6f, _ => 1.0f };
     public bool DimmerOn = false;
     public float DimmerStrength = 0.35f;
     public float StormFlash;
@@ -482,7 +496,15 @@ sealed class SnowWorld
         foreach (var b in Balls) if (Ground != null && b.Pile == Ground) b.Drop(0, 0);
         if (Ground != null) Release(Ground, 0, 0, GroundId);
         GroundIsTaskbar = taskbar;
-        Ground = new Pile(0, top, W, taskbar ? Cfg.TaskbarPileMax : Cfg.GroundPileMax);
+        Ground = new Pile(0, top, W, taskbar ? Cfg.TaskbarPileMax : Cfg.GroundPileMax, LayerScale);
+    }
+
+    public void SetLayerLevel(int level)
+    {
+        LayerLevel = Math.Clamp(level, 0, 3);
+        float sc = LayerScale;
+        Ground?.ApplyLayerScale(sc);
+        foreach (var p in Piles.Values) p.ApplyLayerScale(sc);
     }
 
     public void ClearAll()
@@ -1080,7 +1102,7 @@ sealed class SnowWorld
                 {
                     // Width changed: drop the snow and start a new pile
                     Release(pile, 0, 0, r.Id);
-                    Piles[r.Id] = new Pile(r.L, r.T, r.Width, Cfg.WindowPileMax);
+                    Piles[r.Id] = new Pile(r.L, r.T, r.Width, Cfg.WindowPileMax, LayerScale);
                     if (Crane.SurfaceId == r.Id && Crane.State == CraneState.Patrol)
                     {
                         Crane.X = Math.Clamp(Crane.X, r.L + 20, MathF.Max(r.L + 20, r.R - 20));
@@ -1103,7 +1125,7 @@ sealed class SnowWorld
             }
             else
             {
-                Piles[r.Id] = new Pile(r.L, r.T, r.Width, Cfg.WindowPileMax);
+                Piles[r.Id] = new Pile(r.L, r.T, r.Width, Cfg.WindowPileMax, LayerScale);
             }
             lastRect[r.Id] = r;
         }
@@ -3347,6 +3369,7 @@ static unsafe class Program
         int savedScene = SettingInt("scene", (int)SceneKind.Snow);
         int savedLook = SettingInt("winLook", 0);
         int savedTrail = SettingInt("trail", 2);
+        int savedLayer = SettingInt("layerWidth", 1);
         int savedDim = SettingInt("dimLevel", 1);
         int savedAmt = SettingInt("amount", 260);
         Cfg.TargetFlakes = savedAmt is 120 or 260 or 500 ? savedAmt : 260;
@@ -3364,6 +3387,7 @@ static unsafe class Program
         if (Enum.IsDefined(typeof(VehicleKind), savedVeh)) world.Crane.Kind = (VehicleKind)savedVeh;
         if (Enum.IsDefined(typeof(SceneKind), savedScene)) world.Scene = (SceneKind)savedScene;
         if (Enum.IsDefined(typeof(WindowLook), savedLook)) world.WinLook = (WindowLook)savedLook;
+        world.SetLayerLevel(savedLayer);
         SyncSceneWallpaper(force: true);
 
         ShowWindow(overlay, SW_SHOWNOACTIVATE);
@@ -4173,9 +4197,16 @@ static unsafe class Program
                 SaveSettingRaw("trail", idx.ToString());
             });
 
-            DrawCard(b, 12f, 280f, PopLogicalW - 24f, 38f, 10, false, "clr_r");
-            AddText(12f, 280f, PopLogicalW - 24f, 38f, "Clear Snow, Water & Leaves", GdiColor(240, 242, 250), fontSemi);
-            popHits.Add((12f, 280f, PopLogicalW - 24f, 38f, "clr_r", () => { EndDrag(); world.ClearAll(); }));
+            AddText(12f, 272f, PopLogicalW - 24f, 16f, "SNOW & WATER LAYER", GdiColor(170, 172, 188), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawSegmented(b, 12f, 294f, PopLogicalW - 24f, 36f, "layerw", new[] { "Thin", "Normal", "Thick", "Deep" }, world.LayerLevel, idx =>
+            {
+                world.SetLayerLevel(idx);
+                SaveSettingRaw("layerWidth", idx.ToString());
+            });
+
+            DrawCard(b, 12f, 344f, PopLogicalW - 24f, 38f, 10, false, "clr_r");
+            AddText(12f, 344f, PopLogicalW - 24f, 38f, "Clear Snow, Water & Leaves", GdiColor(240, 242, 250), fontSemi);
+            popHits.Add((12f, 344f, PopLogicalW - 24f, 38f, "clr_r", () => { EndDrag(); world.ClearAll(); }));
         }
         else if (activeTab == 2) // Companion (Snow Vehicles!)
         {
