@@ -1,0 +1,4255 @@
+// WinterIsComing for Windows — snow on your desktop.
+// Snow piles up on top of windows and on the taskbar, and flies off when you drag a window.
+// Roll snowballs by sliding the mouse over the snow, push them, carry them, stack three into a snowman,
+// and hang fairy lights on your windows.
+// Pure Win32 + a tiny software renderer: no WinForms, no extra packages.
+//
+// Run:     dotnet run -c Release
+// Build:   dotnet publish -c Release -r win-x64   (or win-arm64) --self-contained -p:PublishSingleFile=true
+// A ❄ icon appears in the system tray (bottom right): pause / snow amount / fairy lights / clear / how to play / quit.
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace WinterIsComing;
+
+// MARK: - Settings (feel free to tweak)
+
+static class Cfg
+{
+    public static int TargetFlakes = 260;          // number of flakes falling at the same time
+    public const float ColW = 3;                   // width of one column of the snow height map
+    public const float WindowPileMax = 16;         // max snow height on top of a window
+    public const float GroundPileMax = 34;         // max snow height at the bottom of the screen
+    public const float TaskbarPileMax = 18;        // max snow height on the taskbar
+    public const float TaskbarGain = 2.0f;         // snow on the taskbar builds up this much faster
+    public const float Gravity = 900;              // gravity for snow sliding off
+    public const float PollInterval = 1f / 30f;    // how often window positions are checked (s)
+    public const int MaxClumps = 900;              // max number of falling snow clumps at once
+    public const float FallSpeed = 1.5f;           // falling speed multiplier
+    public const bool FlakesInFront = true;        // some of the smallest flakes fall in front of windows
+    public const float InFrontFraction = 0.4f;     // share of the smallest layer that falls in front
+    public const int FrameMs = 16;                 // timer interval (~60 fps)
+    public const float BallStartRadius = 3;        // a new snowball starts this small
+    public const float BallMaxRadius = 28;         // and stops growing at this size
+    public const int MaxBalls = 20;                // oldest resting snowballs are removed beyond this
+    public const float LightSpacing = 22;          // distance between fairy light bulbs
+    public const float LightSpan = 120;            // distance between the points where the wire is "hooked"
+    public const float LightSag = 9;               // how far the wire droops between hooks
+    public const float LightInset = 14;            // keep clear of the window's rounded corners
+    public const float BulbGlow = 19;              // size of a bulb's soft glow
+    public const float BulbCore = 5.5f;            // size of a bulb's bright center
+    public const float CraneSpeed = 70;            // crane driving speed along window tops (logical px/s)
+    public const float CraneTransferSpeed = 240;   // crane hoist transfer speed between windows
+    public const float CraneMinSnow = 1.0f;        // minimum snow column height worth scooping
+}
+
+// Three depth layers: far = small, faint, slow; near = big, bright, fast
+readonly record struct Layer(float SizeMin, float SizeMax, float SpeedMin, float SpeedMax,
+                             float AlphaMin, float AlphaMax, float SwayMin, float SwayMax, float Wind);
+
+static class Rnd
+{
+    static readonly Random R = new();
+    public static float F(float a, float b) => a + (float)R.NextDouble() * (b - a);
+}
+
+// MARK: - Flake / Weather Particle
+
+enum SceneKind
+{
+    Off = 0, Snow = 1, Auto = 2, Rain = 3,
+    Storm = 4, Wind = 5, Sun = 6, Stars = 7,
+    Leaves = 8, Blossoms = 9, Bubbles = 10, Fireflies = 11
+}
+
+enum WindowLook { None = 0, Rainbow = 1, Flashlight = 2, GlowFrame = 3 }
+
+sealed class Flake
+{
+    public float X, Y, Vx, Vy;
+    public float Size = 4, Alpha = 1;
+    public float SwayAmp, SwayFreq = 1, Phase, WindFactor = 1;
+    public int Layer;                // 0 far, 1 middle, 2 near
+    public bool Clump;               // sliding off a surface (affected by gravity)
+    public bool InFront;             // falls in front of windows
+    public long IgnoreId = -1;       // don't land right back on the surface it came from
+    public float IgnoreUntil;
+    public SceneKind Kind = SceneKind.Snow;
+    public float R = 1, G = 1, B = 1;
+    public float Angle, Spin;
+    public bool IsTrail, IsSplash, Resting;
+    public float Life;
+    public long RestSurfaceId = -1;
+}
+
+struct SplashRipple
+{
+    public float X, Y, Age, MaxAge, MaxR, R, G, B;
+}
+
+// MARK: - Snow pile (a height map drawn as a smooth white mound). y grows downwards.
+
+sealed class Pile
+{
+    public float MinX, TopY;                  // TopY = the edge the snow/water sits on
+    public readonly float Width, MaxH, WaterMaxH;
+    public readonly float[] H, Caps;          // current snow height / max snow height per column
+    public readonly float[] W, WaterCaps;     // current water puddle height / max water height
+    public readonly float[] L, LeafCaps;      // current autumn leaf / blossom petal drift height
+    public readonly bool[] Occ;               // column hidden behind a window in front
+    public bool Dirty, WaterDirty, LeafDirty, LeafIsPink;
+
+    public Pile(float minX, float topY, float width, float maxH)
+    {
+        MinX = minX; TopY = topY; Width = width; MaxH = maxH;
+        WaterMaxH = MathF.Min(maxH * 0.35f, 5.5f);
+        float leafMaxH = MathF.Min(maxH * 0.45f, 7.5f);
+        int n = Math.Max(1, (int)MathF.Ceiling(width / Cfg.ColW));
+        H = new float[n]; Caps = new float[n];
+        W = new float[n]; WaterCaps = new float[n];
+        L = new float[n]; LeafCaps = new float[n];
+        Occ = new bool[n];
+        for (int i = 0; i < n; i++)
+        {
+            float edgeDist = MathF.Min(i + 0.5f, n - i - 0.5f) * Cfg.ColW;
+            float t = MathF.Min(1, edgeDist / (maxH * 2.2f));
+            Caps[i] = maxH * MathF.Sqrt(t);   // taper at both ends so it looks rounded
+            float wt = MathF.Min(1, edgeDist / (WaterMaxH * 3.0f));
+            WaterCaps[i] = WaterMaxH * MathF.Sqrt(wt);
+            float lt = MathF.Min(1, edgeDist / (leafMaxH * 2.5f));
+            LeafCaps[i] = leafMaxH * MathF.Sqrt(lt);
+        }
+    }
+
+    public int Count => H.Length;
+    public float Total { get { float s = 0; foreach (var h in H) s += h; return s; } }
+    public float WaterTotal { get { float s = 0; foreach (var w in W) s += w; return s; } }
+    public int Col(float x) { int c = (int)MathF.Floor((x - MinX) / Cfg.ColW); return c >= 0 && c < Count ? c : -1; }
+    public float ColX(int c) => MinX + (c + 0.5f) * Cfg.ColW;
+    public float Surface(int c) => TopY - MathF.Max(H[c], MathF.Max(W[c], L[c]));
+
+    static readonly (int, float)[] Spread = { (0, 1), (-1, .75f), (1, .75f), (-2, .45f), (2, .45f), (-3, .2f), (3, .2f) };
+    static readonly (int, float)[] WaterSpread = { (0, .45f), (-1, .38f), (1, .38f), (-2, .28f), (2, .28f), (-3, .18f), (3, .18f), (-4, .1f), (4, .1f) };
+
+    public void Add(int c, float amount)
+    {
+        foreach (var (o, w) in Spread)
+        {
+            int i = c + o;
+            if (i < 0 || i >= Count || Occ[i]) continue;
+            H[i] = MathF.Min(Caps[i], H[i] + amount * w);
+        }
+        Dirty = true;
+    }
+
+    public void AddWater(int c, float amount)
+    {
+        foreach (var (o, weight) in WaterSpread)
+        {
+            int i = c + o;
+            if (i < 0 || i >= Count || Occ[i]) continue;
+            if (H[i] > 0.2f)
+            {
+                float melt = MathF.Min(H[i], amount * weight * 0.6f);
+                H[i] -= melt;
+                Dirty = true;
+            }
+            W[i] = MathF.Min(WaterCaps[i], W[i] + amount * weight);
+        }
+        WaterDirty = true;
+    }
+
+    // Let snow slump sideways where the slope is too steep
+    public void Relax()
+    {
+        if (!Dirty) return;
+        bool moved = false;
+        for (int i = 0; i < Count - 1; i++)
+        {
+            if (Occ[i] || Occ[i + 1]) continue;
+            float d = H[i] - H[i + 1];
+            if (MathF.Abs(d) > 1f)
+            {
+                float m = (MathF.Abs(d) - 1f) * 0.3f * MathF.Sign(d);
+                H[i] = Math.Clamp(H[i] - m, 0, Caps[i]);
+                H[i + 1] = Math.Clamp(H[i + 1] + m, 0, Caps[i + 1]);
+                if (MathF.Abs(m) > 0.02f) moved = true;
+            }
+        }
+        Dirty = moved;
+    }
+
+    // Water levels out flat into thin puddles
+    public void RelaxWater()
+    {
+        if (!WaterDirty) return;
+        bool moved = false;
+        for (int i = 0; i < Count - 1; i++)
+        {
+            if (Occ[i] || Occ[i + 1]) continue;
+            float d = W[i] - W[i + 1];
+            if (MathF.Abs(d) > 0.08f)
+            {
+                float m = d * 0.42f;
+                W[i] = Math.Clamp(W[i] - m, 0, WaterCaps[i]);
+                W[i + 1] = Math.Clamp(W[i + 1] + m, 0, WaterCaps[i + 1]);
+                if (MathF.Abs(m) > 0.008f) moved = true;
+            }
+        }
+        WaterDirty = moved;
+    }
+
+    public void EvaporateWater(float amount)
+    {
+        if (amount <= 0) return;
+        bool any = false;
+        for (int i = 0; i < Count; i++)
+        {
+            if (W[i] <= 0) continue;
+            W[i] = MathF.Max(0, W[i] - amount);
+            if (W[i] > 0) any = true;
+        }
+        if (any) WaterDirty = true;
+    }
+
+    public void AddLeaf(int c, float amount, bool pink)
+    {
+        LeafIsPink = pink;
+        foreach (var (o, w) in Spread)
+        {
+            int i = c + o;
+            if (i < 0 || i >= Count || Occ[i]) continue;
+            L[i] = MathF.Min(LeafCaps[i], L[i] + amount * w);
+        }
+        LeafDirty = true;
+    }
+
+    public void RelaxLeaves()
+    {
+        if (!LeafDirty) return;
+        bool moved = false;
+        for (int i = 0; i < Count - 1; i++)
+        {
+            if (Occ[i] || Occ[i + 1]) continue;
+            float d = L[i] - L[i + 1];
+            if (MathF.Abs(d) > 0.7f)
+            {
+                float m = (MathF.Abs(d) - 0.7f) * 0.25f * MathF.Sign(d);
+                L[i] = Math.Clamp(L[i] - m, 0, LeafCaps[i]);
+                L[i + 1] = Math.Clamp(L[i + 1] + m, 0, LeafCaps[i + 1]);
+                if (MathF.Abs(m) > 0.015f) moved = true;
+            }
+        }
+        LeafDirty = moved;
+    }
+
+    public void FadeLeaves(float amount)
+    {
+        if (amount <= 0) return;
+        for (int i = 0; i < Count; i++) if (L[i] > 0) L[i] = MathF.Max(0, L[i] - amount);
+    }
+
+    public void Clear() { Array.Clear(H); Array.Clear(W); Array.Clear(L); Dirty = true; WaterDirty = true; LeafDirty = true; }
+}
+
+record struct Win(long Id, float L, float T, float R, float B)
+{
+    public float Width => R - L;
+    public bool Contains(float x, float y) => x >= L && x < R && y >= T && y < B;
+}
+
+// MARK: - Snowball
+
+// A little grey-blue speck on the ball's surface; specks turn with the ball so you can see it roll
+readonly record struct Speck(float Ang, float Dist, float Size, float Alpha);
+
+sealed class Snowball
+{
+    public float X, Y, R = Cfg.BallStartRadius;   // center (y down) and radius
+    public float Vx, Vy, Rot;
+    public Pile Pile;              // the surface it rests on (null while falling, dragged or stacked)
+    public Snowball Below;         // the ball it is stacked on (snowman), if any
+    public bool Falling, Dragging, Hidden;
+    public int Decor;              // 0 = plain, 1 = snowman head, 2 = snowman body
+    public readonly Speck[] Specks;
+
+    public Snowball()
+    {
+        Rot = Rnd.F(0, 6.28f);
+        var list = new List<Speck>();
+        while (list.Count < 18)
+        {
+            float d = MathF.Sqrt(Rnd.F(0, 1)) * 0.86f, size = Rnd.F(0.025f, 0.06f);
+            if (d + size < 0.9f) list.Add(new Speck(Rnd.F(0, 6.28f), d, size, Rnd.F(0.25f, 0.55f)));
+        }
+        Specks = list.ToArray();
+    }
+
+    public void Drop(float vx, float vy)
+    {
+        Falling = true;
+        Dragging = false;
+        Pile = null;
+        Below = null;
+        Vx = vx; Vy = vy;
+    }
+}
+
+// MARK: - Fairy lights
+
+sealed class Bulb
+{
+    public readonly float Phase = Rnd.F(0, 6.28f), Speed = Rnd.F(1.2f, 3.0f);
+    public int Color;
+    public float X, Y;
+    public bool Hidden;
+}
+
+/// A string of fairy lights hanging just below the top edge of one window
+sealed class LightString
+{
+    public static readonly (float r, float g, float b)[] Colors =
+    {
+        (1.00f, 0.10f, 0.12f),   // red
+        (1.00f, 0.62f, 0.00f),   // amber
+        (0.05f, 0.95f, 0.20f),   // green
+        (0.10f, 0.42f, 1.00f),   // blue
+        (1.00f, 0.15f, 0.62f),   // pink
+    };
+    public const float SwingTime = 1.4f;
+
+    public Win Rect;
+    public float HungAt;         // when this string was hung up
+    public float Swing, Sway;    // extra droop while it bounces / sideways swing of the bulbs
+    public readonly List<Bulb> Bulbs = new();
+    public readonly List<(float x, float y, bool hidden)> Wire = new();
+
+    public bool Animating(float t) => t - HungAt < SwingTime;
+
+    /// Just after being hung, the string bounces and the bulbs swing, then settle down (a damped wobble)
+    public void UpdateSwing(float t)
+    {
+        float tau = t - HungAt;
+        if (tau >= SwingTime) { Swing = 0; Sway = 0; return; }
+        float e = MathF.Exp(-4.0f * tau);
+        Swing = 0.9f * e * MathF.Sin(13 * tau);
+        Sway = 3.5f * e * MathF.Sin(9.5f * tau);
+    }
+
+    /// Bulbs light up one after another from left to right as the string is hung
+    public float Reveal(int i, float t) => Math.Clamp((t - HungAt - i * 0.015f) / 0.08f, 0, 1);
+
+    /// Height of the wire at x: it droops between hooks like a real string of lights
+    public float WireY(float x)
+    {
+        float x0 = Rect.L + Cfg.LightInset;
+        float w = MathF.Max(1, Rect.Width - 2 * Cfg.LightInset);
+        float span = w / MathF.Max(1, MathF.Round(w / Cfg.LightSpan, MidpointRounding.AwayFromZero));
+        float f = Math.Clamp(((x - x0) / span) % 1, 0, 1);
+        return Rect.T + 3 + Cfg.LightSag * (1 + Swing) * MathF.Sin(MathF.PI * f);
+    }
+
+    /// Follow the window; new bulbs are only made when its width changes
+    public void Place(Win r, Func<float, float, bool> hidden)
+    {
+        Rect = r;
+        float w = MathF.Max(0, r.Width - 2 * Cfg.LightInset);
+        int count = Math.Max(2, (int)(w / Cfg.LightSpacing));
+        if (Bulbs.Count != count)
+        {
+            Bulbs.Clear();
+            for (int i = 0; i < count; i++) Bulbs.Add(new Bulb { Color = i % Colors.Length });
+        }
+        for (int i = 0; i < count; i++)
+        {
+            var b = Bulbs[i];
+            float x = r.L + Cfg.LightInset + (i + 0.5f) * w / count;
+            float dx = Sway * (0.6f + 0.4f * MathF.Sin(b.Phase));   // each bulb swings a little differently
+            b.X = x + dx;
+            b.Y = WireY(x) + 4;                                      // bulbs hang just under the wire
+            b.Hidden = hidden(b.X, b.Y);
+        }
+        Wire.Clear();
+        for (float x = r.L + Cfg.LightInset * 0.5f; x <= r.R - Cfg.LightInset * 0.5f; x += 4)
+        {
+            float y = WireY(x);
+            Wire.Add((x, y, hidden(x, y)));
+        }
+    }
+}
+
+// MARK: - Snow-clearing push vehicles
+
+enum CraneState { Patrol, Dragging, Falling }
+enum VehicleKind { Bulldozer = 0, SportsCar = 1, PickupTruck = 2, Tractor = 3, MonsterTruck = 4 }
+
+sealed class SnowCrane
+{
+    public VehicleKind Kind = VehicleKind.Bulldozer;
+    public float X, Y, Vx, Vy;
+    public int Dir = 1;
+    public long SurfaceId = -1;
+    public int SurfaceOrderIndex = -1;
+    public CraneState State = CraneState.Patrol;
+    public float WheelPhase, BladeSnow, EdgePause;
+    public float BladeDrop = 1f;   // 1 = blade down pushing, 0 = blade slightly raised when lifted
+
+    public float SpeedMultiplier => Kind switch
+    {
+        VehicleKind.SportsCar => 1.55f,
+        VehicleKind.PickupTruck => 1.25f,
+        VehicleKind.MonsterTruck => 1.20f,
+        VehicleKind.Tractor => 0.95f,
+        _ => 1.05f,
+    };
+
+    public void ResetTo(float x, float y, long surfaceId, CraneState state = CraneState.Patrol)
+    {
+        X = x; Y = y; Vx = 0; Vy = 0; SurfaceId = surfaceId;
+        State = state;
+        BladeSnow = 0; EdgePause = 0; BladeDrop = 1f;
+    }
+}
+
+// MARK: - The snow world (all coordinates in logical pixels, y down)
+
+sealed class SnowWorld
+{
+    static readonly Layer[] Layers =
+    {
+        new(1.8f, 3.0f, 22, 38,  0.30f, 0.50f, 5, 10,  0.5f),
+        new(3.0f, 4.8f, 40, 65,  0.60f, 0.80f, 9, 16,  0.8f),
+        new(4.8f, 7.5f, 70, 105, 0.85f, 1.00f, 14, 24, 1.1f),
+    };
+
+    public float W, H;
+    public readonly List<Flake> Flakes = new();
+    readonly Stack<Flake> pool = new();
+    public readonly Dictionary<long, Pile> Piles = new();
+    readonly Dictionary<long, Win> lastRect = new();
+    public List<Win> Order = new();              // windows from front to back
+    public Pile Ground;
+    public bool GroundIsTaskbar;
+    float pollAcc, t;
+    const long GroundId = -2, BurstId = -3;
+
+    public readonly List<Snowball> Balls = new();
+    public readonly Dictionary<long, LightString> Lights = new();
+    public readonly List<SplashRipple> Ripples = new();
+    public bool LightsOn;
+    public SceneKind Scene = SceneKind.Snow;
+    public WindowLook WinLook = WindowLook.None;
+    public bool SnowballsOn = true;
+    public bool WindowShakeOn = true;
+    public bool MouseSweepOn = true;
+    public int MouseTrailMode = 2;   // 0=None, 1=Snowdust, 2=Sparkles (gold dust), 3=Bubbles
+    public bool DimmerOn = false;
+    public float DimmerStrength = 0.35f;
+    public float StormFlash;
+    public float StormBoltX = 0.52f;
+    public int StormBoltSeed = 1;
+    public float MouseX, MouseY;
+    float nextFlashAt = 1.8f, stormBurstUntil, lastTrailX = float.NaN, lastTrailY = float.NaN, prevSweepX = float.NaN, prevSweepY = float.NaN;
+    bool inStormBurst;
+    public bool CraneOn = true;
+    public readonly SnowCrane Crane = new();
+    public bool CraneDragging;
+    float craneDragOx, craneDragOy, craneDragVx, craneDragVy;
+    Snowball activeBall, dragBall;
+    float dragTx, dragTy, dragOx, dragOy, dragVx, dragVy;
+    float lastMx = float.NaN;
+
+    public SnowWorld(float w, float h)
+    {
+        W = w; H = h;
+        ResetGround(h, false);
+        for (int i = 0; i < Cfg.TargetFlakes; i++) SpawnFlake(Rnd.F(0, H));
+    }
+
+    public void Resize(float w, float h)
+    {
+        W = w; H = h;
+        ResetGround(h, false);
+    }
+
+    void ResetGround(float top, bool taskbar)
+    {
+        foreach (var b in Balls) if (Ground != null && b.Pile == Ground) b.Drop(0, 0);
+        if (Ground != null) Release(Ground, 0, 0, GroundId);
+        GroundIsTaskbar = taskbar;
+        Ground = new Pile(0, top, W, taskbar ? Cfg.TaskbarPileMax : Cfg.GroundPileMax);
+    }
+
+    public void ClearAll()
+    {
+        foreach (var p in Piles.Values) p.Clear();
+        Ground.Clear();
+        Balls.Clear();
+        Ripples.Clear();
+        for (int i = Flakes.Count - 1; i >= 0; i--) if (Flakes[i].Resting) Recycle(i);
+        activeBall = dragBall = null;
+    }
+
+    // MARK: Flake pool
+
+    Flake Obtain()
+    {
+        var f = pool.Count > 0 ? pool.Pop() : new Flake();
+        Flakes.Add(f);
+        return f;
+    }
+
+    void Recycle(int i)
+    {
+        pool.Push(Flakes[i]);
+        Flakes[i] = Flakes[^1];
+        Flakes.RemoveAt(Flakes.Count - 1);
+    }
+
+    public SceneKind EffectiveScene
+    {
+        get
+        {
+            if (Scene != SceneKind.Auto) return Scene;
+            int idx = (int)(t / 22f) % 7;
+            return idx switch
+            {
+                0 => SceneKind.Snow,
+                1 => SceneKind.Rain,
+                2 => SceneKind.Blossoms,
+                3 => SceneKind.Sun,
+                4 => SceneKind.Leaves,
+                5 => SceneKind.Fireflies,
+                _ => SceneKind.Stars,
+            };
+        }
+    }
+
+    public void SetScene(SceneKind s)
+    {
+        if (Scene == s) return;
+        Scene = s;
+        StormFlash = 0;
+        inStormBurst = false;
+        stormBurstUntil = 0;
+        nextFlashAt = t + (s is SceneKind.Storm or SceneKind.Auto ? 1.8f : 4.5f);
+        Ripples.Clear();
+        for (int i = Flakes.Count - 1; i >= 0; i--)
+            if (s == SceneKind.Off || (!Flakes[i].Clump && !Flakes[i].IsTrail)) Recycle(i);
+    }
+
+    void SpawnFlake(float? y = null)
+    {
+        var eff = EffectiveScene;
+        if (eff == SceneKind.Off) return;
+        var f = Obtain();
+        float r = Rnd.F(0, 1);
+        int li = r < 0.40f ? 0 : (r < 0.68f ? 1 : 2);   // 40% far, 28% middle, 32% near
+        var L = Layers[li];
+        f.Layer = li;
+        f.Clump = false;
+        f.IsTrail = false;
+        f.IsSplash = false;
+        f.Resting = false;
+        f.RestSurfaceId = -1;
+        f.Kind = eff;
+        f.InFront = Cfg.FlakesInFront && li == 0 && Rnd.F(0, 1) < Cfg.InFrontFraction;
+        f.IgnoreId = -1;
+        f.SwayAmp = Rnd.F(L.SwayMin, L.SwayMax);
+        f.SwayFreq = Rnd.F(0.6f, 1.6f);
+        f.Phase = Rnd.F(0, 6.28f);
+        f.WindFactor = L.Wind;
+        f.Angle = Rnd.F(0, 6.28f);
+        f.Spin = Rnd.F(-2.4f, 2.4f);
+        f.R = 1; f.G = 1; f.B = 1;
+        f.X = Rnd.F(-40, W + 40);
+        f.Y = y ?? -Rnd.F(2, 30);
+
+        switch (eff)
+        {
+            case SceneKind.Rain:
+            case SceneKind.Storm:
+                bool storm = eff == SceneKind.Storm;
+                f.InFront = Rnd.F(0, 1) < 0.08f;
+                f.Size = Rnd.F(storm ? 12f : 9f, storm ? 20f : 15f);
+                f.Vx = Rnd.F(storm ? 120f : 35f, storm ? 190f : 65f);
+                f.Vy = Rnd.F(storm ? 560f : 440f, storm ? 780f : 640f);
+                f.Alpha = Rnd.F(0.32f, storm ? 0.72f : 0.58f);
+                f.R = 0.72f; f.G = 0.86f; f.B = 1.0f;
+                f.SwayAmp = 0;
+                break;
+            case SceneKind.Wind:
+                f.X = y.HasValue ? Rnd.F(0, W) : -Rnd.F(10, 60);
+                f.Y = Rnd.F(10, H * 0.92f);
+                f.Size = Rnd.F(14f, 34f);
+                f.Vx = Rnd.F(320f, 540f);
+                f.Vy = Rnd.F(12f, 65f);
+                f.Alpha = Rnd.F(0.22f, 0.55f);
+                f.R = 0.86f; f.G = 0.94f; f.B = 1.0f;
+                f.SwayAmp = Rnd.F(8f, 24f);
+                break;
+            case SceneKind.Sun:
+                f.Y = y ?? Rnd.F(0, H * 0.9f);
+                f.Size = Rnd.F(2.2f, 4.8f);
+                f.Vx = Rnd.F(-12f, 12f);
+                f.Vy = Rnd.F(8f, 22f);
+                f.Alpha = Rnd.F(0.28f, 0.72f);
+                f.R = 1.0f; f.G = Rnd.F(0.84f, 0.95f); f.B = Rnd.F(0.42f, 0.68f);
+                break;
+            case SceneKind.Stars:
+                bool shooting = Rnd.F(0, 1) < 0.025f;
+                if (shooting)
+                {
+                    f.X = Rnd.F(W * 0.35f, W + 20);
+                    f.Y = Rnd.F(10, H * 0.35f);
+                    f.Vx = -Rnd.F(360f, 520f);
+                    f.Vy = Rnd.F(140f, 240f);
+                    f.Size = Rnd.F(18f, 28f);
+                    f.Alpha = 0.92f;
+                    f.InFront = true;
+                }
+                else
+                {
+                    f.Y = Rnd.F(10, H * 0.72f);
+                    f.Vx = 0; f.Vy = 0;
+                    f.Size = Rnd.F(2.0f, 4.4f);
+                    f.Alpha = Rnd.F(0.45f, 0.95f);
+                    f.SwayFreq = Rnd.F(1.6f, 4.2f);
+                }
+                f.R = 0.96f; f.G = 0.96f; f.B = 1.0f;
+                break;
+            case SceneKind.Leaves:
+                f.Size = Rnd.F(4.5f, 7.8f);
+                f.Vx = Rnd.F(10f, 35f);
+                f.Vy = Rnd.F(35f, 72f);
+                f.Alpha = Rnd.F(0.75f, 0.96f);
+                int lc = (int)Rnd.F(0, 4);
+                (f.R, f.G, f.B) = lc switch
+                {
+                    0 => (0.94f, 0.44f, 0.12f),
+                    1 => (0.86f, 0.22f, 0.16f),
+                    2 => (0.96f, 0.72f, 0.14f),
+                    _ => (0.76f, 0.36f, 0.14f),
+                };
+                break;
+            case SceneKind.Blossoms:
+                f.Size = Rnd.F(3.6f, 6.2f);
+                f.Vx = Rnd.F(14f, 40f);
+                f.Vy = Rnd.F(24f, 52f);
+                f.Alpha = Rnd.F(0.70f, 0.95f);
+                f.R = 1.0f; f.G = Rnd.F(0.68f, 0.84f); f.B = Rnd.F(0.80f, 0.92f);
+                break;
+            case SceneKind.Bubbles:
+                f.Y = y ?? H + Rnd.F(8, 40);
+                f.Size = Rnd.F(8.5f, 17.5f);
+                f.Vx = Rnd.F(-16f, 16f);
+                f.Vy = -Rnd.F(36f, 76f);
+                f.Alpha = Rnd.F(0.62f, 0.88f);
+                f.InFront = true;
+                int bc = (int)Rnd.F(0, 5);
+                (f.R, f.G, f.B) = bc switch
+                {
+                    0 => (0.45f, 0.92f, 1.00f),   // cyan
+                    1 => (1.00f, 0.56f, 0.88f),   // pink/magenta
+                    2 => (0.62f, 1.00f, 0.78f),   // mint
+                    3 => (1.00f, 0.84f, 0.45f),   // gold
+                    _ => (0.74f, 0.64f, 1.00f),   // violet
+                };
+                break;
+            case SceneKind.Fireflies:
+                f.Y = y ?? Rnd.F(30, H - 50);
+                f.Size = Rnd.F(2.8f, 4.6f);
+                f.Vx = Rnd.F(-24f, 24f);
+                f.Vy = Rnd.F(-16f, 16f);
+                f.Alpha = Rnd.F(0.55f, 0.95f);
+                f.InFront = true;
+                f.SwayFreq = Rnd.F(1.5f, 3.6f);
+                f.R = 0.85f; f.G = 1.0f; f.B = 0.32f;
+                break;
+            default: // Snow
+                f.Size = Rnd.F(L.SizeMin, L.SizeMax);
+                f.Vx = 0;
+                f.Vy = Rnd.F(L.SpeedMin, L.SpeedMax) * Cfg.FallSpeed;
+                f.Alpha = Rnd.F(L.AlphaMin, L.AlphaMax);
+                break;
+        }
+    }
+
+    void SpawnClump(float x, float y, float vx, float vy, long sourceId)
+    {
+        var f = Obtain();
+        f.Clump = true;
+        f.IsTrail = false;
+        f.IsSplash = false;
+        f.Resting = false;
+        f.RestSurfaceId = -1;
+        f.Kind = SceneKind.Snow;
+        f.InFront = false;
+        f.Layer = 2;
+        f.Size = Rnd.F(2.5f, 5);
+        f.Alpha = 0.95f;
+        f.R = 1; f.G = 1; f.B = 1;
+        f.Vx = vx; f.Vy = vy;
+        f.IgnoreId = sourceId;
+        f.IgnoreUntil = t + 0.35f;
+        f.X = x; f.Y = y;
+    }
+
+    void SpawnSplash(float x, float y, float r, float g, float b, int drops, float maxRippleR, bool addRipple = true)
+    {
+        if (addRipple && Ripples.Count < 140)
+            Ripples.Add(new SplashRipple { X = x, Y = y, Age = 0, MaxAge = 0.28f, MaxR = maxRippleR, R = r, G = g, B = b });
+        if (Flakes.Count >= Cfg.MaxClumps + Cfg.TargetFlakes) return;
+        for (int k = 0; k < drops; k++)
+        {
+            var f = Obtain();
+            f.Clump = false;
+            f.IsTrail = false;
+            f.IsSplash = true;
+            f.Resting = false;
+            f.RestSurfaceId = -1;
+            f.InFront = true;
+            f.Layer = 2;
+            f.Kind = SceneKind.Snow;
+            f.Spin = 0;
+            f.Size = Rnd.F(1.3f, 2.3f);
+            f.Alpha = 0.88f;
+            f.R = r; f.G = g; f.B = b;
+            f.X = x + Rnd.F(-2f, 2f);
+            f.Y = y - 1.5f;
+            f.Vx = Rnd.F(-65f, 65f);
+            f.Vy = -Rnd.F(42f, 115f);
+            f.Life = Rnd.F(0.20f, 0.38f);
+        }
+    }
+
+    void SpawnWaterSwipe(float x, float y, float swipeVx, float swipeVy, int drops, bool addRipple = false)
+    {
+        if (addRipple && Ripples.Count < 140)
+            Ripples.Add(new SplashRipple { X = x, Y = y, Age = 0, MaxAge = 0.32f, MaxR = 13f, R = 0.72f, G = 0.92f, B = 1.0f });
+        if (Flakes.Count >= Cfg.MaxClumps + Cfg.TargetFlakes) return;
+        for (int k = 0; k < drops; k++)
+        {
+            var f = Obtain();
+            f.Clump = false;
+            f.IsTrail = false;
+            f.IsSplash = true;
+            f.Resting = false;
+            f.RestSurfaceId = -1;
+            f.InFront = true;
+            f.Layer = 2;
+            f.Kind = SceneKind.Snow;
+            f.Spin = 1f;   // full-gravity falling water splash streak
+            f.Size = Rnd.F(1.6f, 2.7f);
+            f.Alpha = 0.94f;
+            f.R = Rnd.F(0.58f, 0.85f); f.G = Rnd.F(0.84f, 0.96f); f.B = 1.0f;
+            f.X = x + Rnd.F(-3f, 3f);
+            f.Y = y - 1.5f;
+            f.Vx = swipeVx * Rnd.F(0.45f, 1.05f) + Rnd.F(-45f, 45f);
+            f.Vy = -Rnd.F(55f, 145f) + Math.Clamp(swipeVy * 0.35f, -90f, 25f);
+            f.Life = Rnd.F(0.65f, 1.15f);
+        }
+    }
+
+    void SpawnBubbleBlast(float x, float y, float size, float r, float g, float b)
+    {
+        if (Ripples.Count < 140)
+            Ripples.Add(new SplashRipple { X = x, Y = y, Age = 0, MaxAge = 0.25f, MaxR = size * 1.95f, R = r, G = g, B = b });
+        if (Flakes.Count >= Cfg.MaxClumps + Cfg.TargetFlakes) return;
+        int n = 8;
+        for (int k = 0; k < n; k++)
+        {
+            float ang = k * (2f * MathF.PI / n) + Rnd.F(-0.22f, 0.22f);
+            float spd = Rnd.F(48f, 105f);
+            var f = Obtain();
+            f.Clump = false;
+            f.IsTrail = false;
+            f.IsSplash = true;
+            f.Resting = false;
+            f.RestSurfaceId = -1;
+            f.InFront = true;
+            f.Layer = 2;
+            f.Kind = SceneKind.Snow;
+            f.Spin = 0;
+            f.Size = Rnd.F(1.3f, 2.2f);
+            f.Alpha = 0.92f;
+            f.R = r; f.G = g; f.B = b;
+            f.X = x + MathF.Cos(ang) * size * 0.65f;
+            f.Y = y + MathF.Sin(ang) * size * 0.65f;
+            f.Vx = MathF.Cos(ang) * spd;
+            f.Vy = MathF.Sin(ang) * spd;
+            f.Life = Rnd.F(0.22f, 0.36f);
+        }
+    }
+
+    void SpawnTrail(float x, float y, int mode)
+    {
+        var f = Obtain();
+        f.Clump = false;
+        f.IsTrail = true;
+        f.IsSplash = false;
+        f.Resting = false;
+        f.RestSurfaceId = -1;
+        f.InFront = true;
+        f.Layer = 2;
+        f.IgnoreId = -1;
+        f.Life = mode == 3 ? 1.0f : 0.65f;
+        f.X = x + Rnd.F(-3, 3);
+        f.Y = y + Rnd.F(-3, 3);
+        f.SwayAmp = 6; f.SwayFreq = 4; f.Phase = Rnd.F(0, 6.28f); f.WindFactor = 0.15f;
+        if (mode == 2) // Golden stardust sparkles
+        {
+            f.Kind = SceneKind.Fireflies;
+            f.Size = Rnd.F(1.6f, 2.8f);
+            f.Vx = Rnd.F(-16, 16); f.Vy = Rnd.F(6, 28);
+            f.Alpha = 0.96f;
+            f.R = 1.0f; f.G = Rnd.F(0.76f, 0.94f); f.B = Rnd.F(0.30f, 0.65f);
+        }
+        else if (mode == 3) // Bubbles
+        {
+            f.Kind = SceneKind.Bubbles;
+            f.Size = Rnd.F(4.5f, 9.0f);
+            f.Vx = Rnd.F(-16, 16); f.Vy = -Rnd.F(25, 55);
+            f.Alpha = 0.72f;
+            f.R = 0.72f; f.G = 0.88f; f.B = 1.0f;
+        }
+        else // Snowdust
+        {
+            f.Kind = SceneKind.Snow;
+            f.Size = Rnd.F(2.2f, 4.2f);
+            f.Vx = Rnd.F(-22, 22); f.Vy = Rnd.F(12, 38);
+            f.Alpha = 0.85f;
+            f.R = 1; f.G = 1; f.B = 1;
+        }
+    }
+
+    void SweepSurface(Pile p, long surfaceId, float mx, float my, float mdx, float mdy, float dt)
+    {
+        if (my > p.TopY + 10 || my < p.TopY - 26) return;
+        float lo = MathF.Min(mx, mx - mdx) - 16f, hi = MathF.Max(mx, mx - mdx) + 16f;
+        int c0 = p.Col(MathF.Max(p.MinX, lo)), c1 = p.Col(MathF.Min(p.MinX + p.Width - 0.1f, hi));
+        if (c0 < 0 || c1 < 0) return;
+
+        float invDt = 1f / MathF.Max(dt, 0.003f);
+        float vmx = mdx * invDt, vmy = mdy * invDt;
+        bool canBrushSnow = !SnowballsOn || (activeBall == null && MathF.Abs(mdy) > MathF.Abs(mdx) * 1.6f && MathF.Abs(vmy) > 540f);
+        float vx = Math.Clamp(vmx * 0.23f, -320, 320), vy = Math.Clamp(vmy * 0.13f - 45f, -240, 80);
+        int waterSplashed = 0, leafSpawned = 0, snowSpawned = 0;
+
+        for (int c = c0; c <= c1; c++)
+        {
+            if (p.Occ[c]) continue;
+            if (p.W[c] > 0.20f)
+            {
+                float takenW = p.W[c] * 0.65f;
+                p.W[c] -= takenW;
+                if (p.W[c] < 0.12f) p.W[c] = 0;
+                p.WaterDirty = true;
+                if (waterSplashed < 4)
+                {
+                    SpawnWaterSwipe(p.ColX(c), p.TopY - p.W[c], vx, vy, 3, addRipple: waterSplashed == 0);
+                    waterSplashed++;
+                }
+            }
+            if (p.L[c] > 0.25f)
+            {
+                p.L[c] = MathF.Max(0, p.L[c] - 1.8f);
+                p.LeafDirty = true;
+                if (leafSpawned < 2 && Flakes.Count < Cfg.MaxClumps + Cfg.TargetFlakes)
+                {
+                    var f = Obtain();
+                    f.Clump = false; f.IsTrail = false; f.IsSplash = false; f.Resting = false; f.RestSurfaceId = -1;
+                    f.InFront = false; f.Layer = 2;
+                    f.Kind = p.LeafIsPink ? SceneKind.Blossoms : SceneKind.Leaves;
+                    f.Size = Rnd.F(4f, 6.5f); f.Alpha = 0.90f;
+                    f.R = p.LeafIsPink ? 1.0f : 0.94f; f.G = p.LeafIsPink ? 0.74f : 0.46f; f.B = p.LeafIsPink ? 0.85f : 0.14f;
+                    f.X = p.ColX(c); f.Y = p.TopY - p.L[c] - 2f;
+                    f.Vx = vx * 0.6f + Rnd.F(-30, 30); f.Vy = vy * 0.7f;
+                    f.SwayAmp = 14; f.SwayFreq = 2f; f.Phase = Rnd.F(0, 6.28f); f.WindFactor = 0.5f;
+                    f.Angle = Rnd.F(0, 6.28f); f.Spin = Rnd.F(-5, 5);
+                    f.IgnoreId = surfaceId; f.IgnoreUntil = t + 0.45f;
+                    leafSpawned++;
+                }
+            }
+            if (canBrushSnow && p.H[c] > 0.2f)
+            {
+                float take = MathF.Min(p.H[c], 2.2f);
+                p.H[c] -= take;
+                p.Dirty = true;
+                if (snowSpawned < 3 && take > 0.4f && Flakes.Count < Cfg.MaxClumps + Cfg.TargetFlakes)
+                {
+                    SpawnClump(p.ColX(c), p.TopY - p.H[c], vx + Rnd.F(-35, 35), vy - Rnd.F(10, 40), surfaceId);
+                    snowSpawned++;
+                }
+            }
+        }
+    }
+
+    void SweepWithMouse(float mx, float my, float dt)
+    {
+        if (float.IsNaN(prevSweepX)) return;
+        float mdx = mx - prevSweepX, mdy = my - prevSweepY;
+        float dist2 = mdx * mdx + mdy * mdy;
+        if (dist2 < 0.25f) return;
+
+        float invDt = 1f / MathF.Max(dt, 0.003f);
+        float vmx = mdx * invDt, vmy = mdy * invDt;
+
+        // 1. Brush / scatter mid-air particles & resting petals around cursor
+        const float r2 = 44f * 44f;
+        for (int i = Flakes.Count - 1; i >= 0; i--)
+        {
+            var f = Flakes[i];
+            if (f.IsTrail || f.IsSplash || f.Kind == SceneKind.Bubbles) continue;
+            float dx = f.X - mx, dy = f.Y - my;
+            float d2 = dx * dx + dy * dy;
+            if (d2 >= r2) continue;
+
+            if (f.Resting)
+            {
+                f.Resting = false;
+                f.IgnoreId = f.RestSurfaceId; f.IgnoreUntil = t + 0.45f;
+                f.RestSurfaceId = -1;
+                f.Vx = Math.Clamp(vmx * 0.20f, -260, 260) + Rnd.F(-35, 35);
+                f.Vy = -Rnd.F(35, 85) + Math.Clamp(vmy * 0.08f, -80, 40);
+                f.Spin = Rnd.F(-5f, 5f);
+            }
+            else if ((f.Kind == SceneKind.Rain || f.Kind == SceneKind.Storm) && d2 < 400f)
+            {
+                if (Rnd.F(0, 1) < 0.25f) SpawnSplash(f.X, f.Y, 0.78f, 0.90f, 1.0f, 2, 7f, addRipple: false);
+                Recycle(i);
+            }
+            else
+            {
+                float k = 1f - d2 / r2;
+                float inv = 1f / MathF.Max(6f, MathF.Sqrt(d2));
+                f.X += (mdx * 0.35f + dx * inv * 360f * dt) * k;
+                f.Y += (mdy * 0.25f + dy * inv * 240f * dt) * k;
+            }
+        }
+
+        // 2. Sweep accumulated snow, water puddles, and leaf piles on taskbar & visible window tops
+        if (GroundIsTaskbar && my <= Ground.TopY + 10 && my >= Ground.TopY - 26)
+        {
+            SweepSurface(Ground, GroundId, mx, my, mdx, mdy, dt);
+            return;
+        }
+        foreach (var w in Order)
+        {
+            if (Piles.TryGetValue(w.Id, out var p) && my <= p.TopY + 10 && my >= p.TopY - 26 && mx >= p.MinX && mx <= p.MinX + p.Width)
+            {
+                SweepSurface(p, w.Id, mx, my, mdx, mdy, dt);
+                return;
+            }
+            if (w.Contains(mx, my)) return;
+        }
+        if (!GroundIsTaskbar) SweepSurface(Ground, GroundId, mx, my, mdx, mdy, dt);
+    }
+
+    // Turn a pile into falling clumps; (vx, vy) is the window's velocity, so faster drags fling snow farther
+    void Release(Pile p, float vx, float vy, long id)
+    {
+        float fx = Math.Clamp(vx * 0.5f, -900, 900);
+        float fy = Math.Clamp(vy * 0.4f, -500, 300);
+        // Snowballs sitting on this surface get flung off too
+        foreach (var b in Balls) if (b.Pile == p) b.Drop(fx + Rnd.F(-30, 30), fy - Rnd.F(20, 80));
+        // Any resting leaves or blossoms on this surface wake up and fly off too
+        foreach (var f in Flakes)
+        {
+            if (f.Resting && f.RestSurfaceId == id)
+            {
+                f.Resting = false; f.RestSurfaceId = -1;
+                f.IgnoreId = id; f.IgnoreUntil = t + 0.45f;
+                f.Vx = fx * 0.4f + Rnd.F(-45, 45);
+                f.Vy = fy * 0.3f - Rnd.F(20, 75);
+                f.Spin = Rnd.F(-3f, 3f);
+            }
+        }
+        float total = p.Total;
+        if (total > 0.5f)
+        {
+            float budget = Math.Max(0, Cfg.MaxClumps - Flakes.Count + Cfg.TargetFlakes);
+            float k = MathF.Min(1, budget / MathF.Max(1, total / 3.5f));
+            for (int c = 0; c < p.Count; c++)
+            {
+                if (p.H[c] <= 0.6f) continue;
+                float amount = p.H[c] / 3.5f * k;
+                while (amount > 0)
+                {
+                    if (amount < 1 && Rnd.F(0, 1) > amount) break;
+                    SpawnClump(p.ColX(c) + Rnd.F(-1.5f, 1.5f), p.TopY - Rnd.F(0, p.H[c]),
+                               fx + Rnd.F(-40, 40), fy - Rnd.F(10, 80), id);
+                    amount -= 1;
+                }
+            }
+        }
+        if (p.WaterTotal > 0.4f)
+        {
+            int step = Math.Max(4, p.Count / 18);
+            for (int c = 0; c < p.Count; c += step)
+                if (p.W[c] > 0.4f) SpawnSplash(p.ColX(c), p.TopY, 0.65f, 0.86f, 1.0f, 1, 6f, addRipple: false);
+        }
+        p.Clear();
+    }
+
+    // MARK: Per-frame update
+
+    public float Time => t;
+
+    /// (mx, my) = mouse position in logical pixels
+    public void Update(float dt, Func<List<Win>> readWindows, Func<float?> readTaskbarTop, float mx, float my)
+    {
+        t += dt;
+        MouseX = mx; MouseY = my;
+        if (StormFlash > 0) StormFlash = MathF.Max(0, StormFlash - dt * 2.6f);
+        if (MouseTrailMode > 0 && EffectiveScene != SceneKind.Off && !float.IsNaN(lastTrailX))
+        {
+            float ddx = mx - lastTrailX, ddy = my - lastTrailY;
+            float dist = MathF.Sqrt(ddx * ddx + ddy * ddy);
+            if (dist >= 7f)
+            {
+                int steps = Math.Min(5, (int)(dist / 8f));
+                for (int s = 1; s <= steps; s++)
+                {
+                    float u = s / (float)steps;
+                    SpawnTrail(lastTrailX + ddx * u, lastTrailY + ddy * u, MouseTrailMode);
+                }
+                lastTrailX = mx; lastTrailY = my;
+            }
+        }
+        else { lastTrailX = mx; lastTrailY = my; }
+
+        pollAcc += dt;
+        if (pollAcc >= Cfg.PollInterval)
+        {
+            PollWindows(pollAcc, readWindows(), readTaskbarTop());
+            pollAcc = 0;
+        }
+        StepFlakes(dt);
+        if (dragBall != null) StepDrag(dragBall, dt, mx, my);
+        else if (!CraneDragging)
+        {
+            if (SnowballsOn) UpdateRolling(mx, my);
+            if (MouseSweepOn) SweepWithMouse(mx, my, dt);
+        }
+        prevSweepX = mx; prevSweepY = my;
+        StepBalls(dt);
+        if (CraneDragging) StepCraneDrag(dt, mx, my);
+        else if (CraneOn) StepCrane(dt);
+        UpdateLights();
+    }
+
+    void PollWindows(float dt, List<Win> wins, float? taskbarTop)
+    {
+        // Taskbar at the bottom: the snow on the "ground" sits on top of it
+        float groundTop = taskbarTop ?? H;
+        bool taskbar = taskbarTop.HasValue;
+        if (MathF.Abs(groundTop - Ground.TopY) > 1 || taskbar != GroundIsTaskbar) ResetGround(groundTop, taskbar);
+
+        // Closed / minimized windows: their snow just falls
+        var alive = new HashSet<long>();
+        foreach (var w in wins) alive.Add(w.Id);
+        var gone = new List<long>();
+        foreach (var kv in Piles) if (!alive.Contains(kv.Key)) gone.Add(kv.Key);
+        foreach (var id in gone)
+        {
+            Release(Piles[id], 0, 0, id);
+            Piles.Remove(id);
+            lastRect.Remove(id);
+            if (Crane.SurfaceId == id)
+            {
+                Crane.SurfaceId = -1;
+                if (Crane.State == CraneState.Patrol) { Crane.State = CraneState.Falling; Crane.Vx = 0; Crane.Vy = 0; }
+            }
+        }
+
+        foreach (var r in wins)
+        {
+            if (Piles.TryGetValue(r.Id, out var pile) && lastRect.TryGetValue(r.Id, out var old))
+            {
+                if (MathF.Abs(old.Width - r.Width) > 0.5f)
+                {
+                    // Width changed: drop the snow and start a new pile
+                    Release(pile, 0, 0, r.Id);
+                    Piles[r.Id] = new Pile(r.L, r.T, r.Width, Cfg.WindowPileMax);
+                    if (Crane.SurfaceId == r.Id && Crane.State == CraneState.Patrol)
+                    {
+                        Crane.X = Math.Clamp(Crane.X, r.L + 20, MathF.Max(r.L + 20, r.R - 20));
+                        Crane.Y = r.T;
+                    }
+                }
+                else if (MathF.Abs(old.L - r.L) > 0.3f || MathF.Abs(old.T - r.T) > 0.3f)
+                {
+                    // Window dragged: fling the snow off (if enabled) or move piles with the window
+                    float dx = r.L - old.L, dy = r.T - old.T;
+                    pile.MinX = r.L;
+                    pile.TopY = r.T;
+                    if (WindowShakeOn) Release(pile, dx / dt, dy / dt, r.Id);
+                    if (Crane.SurfaceId == r.Id && Crane.State == CraneState.Patrol)
+                    {
+                        Crane.X = Math.Clamp(Crane.X + dx, r.L + 20, MathF.Max(r.L + 20, r.R - 20));
+                        Crane.Y = r.T;
+                    }
+                }
+            }
+            else
+            {
+                Piles[r.Id] = new Pile(r.L, r.T, r.Width, Cfg.WindowPileMax);
+            }
+            lastRect[r.Id] = r;
+        }
+        Order = wins;
+
+        ComputeOcclusion();
+        foreach (var p in Piles.Values) { p.Relax(); p.RelaxWater(); p.RelaxLeaves(); }
+        Ground.Relax();
+        Ground.RelaxWater();
+        Ground.RelaxLeaves();
+    }
+
+    // Parts of a window top hidden behind a front window get no snow and aren't drawn
+    void ComputeOcclusion()
+    {
+        for (int i = 0; i < Order.Count; i++)
+        {
+            if (!Piles.TryGetValue(Order[i].Id, out var p)) continue;
+            for (int c = 0; c < p.Count; c++)
+            {
+                float x = p.ColX(c), y = p.TopY - 1;
+                bool o = x < 0 || x > W || y < 0;
+                if (!o) for (int j = 0; j < i; j++) if (Order[j].Contains(x, y)) { o = true; break; }
+                if (o != p.Occ[c]) { p.Occ[c] = o; if (o) { p.H[c] = 0; p.W[c] = 0; p.L[c] = 0; } p.Dirty = true; p.WaterDirty = true; p.LeafDirty = true; }
+            }
+        }
+        // The taskbar is always in front of windows; the plain screen bottom is not
+        for (int c = 0; c < Ground.Count; c++)
+        {
+            bool o = false;
+            if (!GroundIsTaskbar)
+            {
+                float x = Ground.ColX(c), y = Ground.TopY - 1;
+                foreach (var w in Order) if (w.Contains(x, y)) { o = true; break; }
+            }
+            if (o != Ground.Occ[c]) { Ground.Occ[c] = o; if (o) { Ground.H[c] = 0; Ground.W[c] = 0; Ground.L[c] = 0; } Ground.Dirty = true; Ground.WaterDirty = true; Ground.LeafDirty = true; }
+        }
+    }
+
+    void StepFlakes(float dt)
+    {
+        for (int i = Ripples.Count - 1; i >= 0; i--)
+        {
+            var rp = Ripples[i];
+            rp.Age += dt;
+            if (rp.Age >= rp.MaxAge) { Ripples[i] = Ripples[^1]; Ripples.RemoveAt(Ripples.Count - 1); }
+            else Ripples[i] = rp;
+        }
+
+        var eff = EffectiveScene;
+        if (eff != SceneKind.Rain && eff != SceneKind.Storm)
+        {
+            float evap = (eff == SceneKind.Sun ? 0.25f : 0.06f) * dt;
+            foreach (var p in Piles.Values) p.EvaporateWater(evap);
+            Ground.EvaporateWater(evap);
+        }
+        if (eff != SceneKind.Leaves && eff != SceneKind.Blossoms)
+        {
+            float fade = 0.35f * dt;
+            foreach (var p in Piles.Values) p.FadeLeaves(fade);
+            Ground.FadeLeaves(fade);
+        }
+        if (eff == SceneKind.Storm && t >= nextFlashAt)
+        {
+            StormFlash = Rnd.F(0.88f, 1.0f);
+            StormBoltX = Rnd.F(0.16f, 0.84f);
+            StormBoltSeed++;
+            if (inStormBurst)
+            {
+                if (t < stormBurstUntil)
+                {
+                    nextFlashAt = t + Rnd.F(0.11f, 0.26f);
+                }
+                else
+                {
+                    inStormBurst = false;
+                    nextFlashAt = t + Rnd.F(8.5f, 11.5f);
+                }
+            }
+            else if (Rnd.F(0, 1) < 0.38f)
+            {
+                inStormBurst = true;
+                stormBurstUntil = t + Rnd.F(1.8f, 2.3f);
+                nextFlashAt = t + Rnd.F(0.12f, 0.25f);
+            }
+            else
+            {
+                nextFlashAt = t + Rnd.F(8.5f, 11.5f);
+            }
+        }
+
+        // A few sines at different frequencies add up to gusty wind
+        float wind = 14 * MathF.Sin(t * 0.11f) + 9 * MathF.Sin(t * 0.37f + 1.3f) + 6 * MathF.Sin(t * 0.9f + 0.4f);
+        int normal = 0;
+        for (int i = Flakes.Count - 1; i >= 0; i--)
+        {
+            var f = Flakes[i];
+            float prevY = f.Y;
+            if (f.IsTrail)
+            {
+                f.Life -= dt;
+                f.X += f.Vx * dt;
+                f.Y += f.Vy * dt;
+                f.Alpha = MathF.Min(f.Alpha, MathF.Max(0, f.Life * 1.6f));
+                if (f.Life <= 0) { Recycle(i); continue; }
+            }
+            else if (f.IsSplash)
+            {
+                f.Life -= dt;
+                if (f.Spin > 0.5f)
+                {
+                    f.Vy += Cfg.Gravity * 0.85f * dt;
+                    f.Vx *= MathF.Max(0, 1 - 0.8f * dt);
+                }
+                else
+                {
+                    f.Vy += Cfg.Gravity * 0.35f * dt;
+                    f.Vx *= MathF.Max(0, 1 - 2.8f * dt);
+                }
+                f.X += f.Vx * dt;
+                f.Y += f.Vy * dt;
+                f.Alpha = MathF.Min(0.94f, MathF.Max(0, f.Life * (f.Spin > 0.5f ? 2.2f : 3.0f)));
+                if (f.Life <= 0 || f.Y > H + 12) { Recycle(i); continue; }
+            }
+            else if (f.Resting)
+            {
+                f.Life -= dt;
+                if (f.Life <= 0 || !TryGetSurface(f.RestSurfaceId, out var rp, out _)) { Recycle(i); continue; }
+                int rc = rp.Col(f.X);
+                if (rc < 0 || rp.Occ[rc]) { Recycle(i); continue; }
+                f.Y = rp.Surface(rc) - 1.5f;
+                if (f.Life < 0.8f) f.Alpha = MathF.Min(f.Alpha, f.Life);
+                normal++;
+                continue;
+            }
+            else if (f.Clump)
+            {
+                f.Vy += Cfg.Gravity * dt;
+                f.Vx *= MathF.Max(0, 1 - 1.2f * dt);
+                f.X += f.Vx * dt;
+                f.Y += f.Vy * dt;
+            }
+            else if (f.Kind == SceneKind.Fireflies)
+            {
+                f.X += (f.Vx + MathF.Sin(t * 1.4f + f.Phase) * 26f) * dt;
+                f.Y += (f.Vy + MathF.Cos(t * 1.1f + f.Phase) * 18f) * dt;
+                if (f.X < 10) f.Vx = MathF.Abs(f.Vx); else if (f.X > W - 10) f.Vx = -MathF.Abs(f.Vx);
+                if (f.Y < 20) f.Vy = MathF.Abs(f.Vy); else if (f.Y > H - 40) f.Vy = -MathF.Abs(f.Vy);
+            }
+            else if (f.Kind == SceneKind.Stars)
+            {
+                f.X += f.Vx * dt;
+                f.Y += f.Vy * dt;
+                if (f.Vx != 0 && (f.X < -40 || f.Y > H)) { Recycle(i); continue; }
+            }
+            else
+            {
+                float sway = f.SwayAmp > 0 ? MathF.Sin(t * f.SwayFreq + f.Phase) * f.SwayAmp : 0;
+                f.X += (f.Vx + wind * f.WindFactor + sway) * dt;
+                f.Y += f.Vy * dt;
+                f.Angle += f.Spin * dt;
+                if (f.Kind == SceneKind.Wind)
+                {
+                    if (f.X > W + 50) f.X = -50;
+                }
+                else
+                {
+                    if (f.X < -40) f.X += W + 80; else if (f.X > W + 40) f.X -= W + 80;
+                }
+            }
+
+            bool gone = false;
+            // Pop bubbles on mouse touch or bumping a window with smooth bubble blast
+            if (f.Kind == SceneKind.Bubbles && !f.IsTrail && !f.IsSplash)
+            {
+                float bdx = f.X - MouseX, bdy = f.Y - MouseY;
+                bool hit = bdx * bdx + bdy * bdy <= (f.Size + 8) * (f.Size + 8);
+                if (!hit) foreach (var w in Order) if (w.Contains(f.X, f.Y) && MathF.Abs(f.Y - w.B) < 12) { hit = true; break; }
+                if (hit)
+                {
+                    SpawnBubbleBlast(f.X, f.Y, f.Size, f.R, f.G, f.B);
+                    gone = true;
+                }
+            }
+
+            bool canHitSurface = !f.IsTrail && !f.IsSplash && !f.Resting &&
+                (f.Clump || f.Kind is SceneKind.Snow or SceneKind.Rain or SceneKind.Storm or SceneKind.Leaves or SceneKind.Blossoms or SceneKind.Wind or SceneKind.Sun);
+
+            if (!gone && f.Y > prevY && canHitSurface)
+            {
+                bool pilesSnow = f.Clump || f.Kind == SceneKind.Snow;
+                bool isRain = f.Kind == SceneKind.Rain || f.Kind == SceneKind.Storm;
+                bool isLeaf = f.Kind == SceneKind.Leaves || f.Kind == SceneKind.Blossoms;
+                long hitSurfaceId = -1;
+                float hitY = f.Y;
+
+                // Window tops, front to back
+                if (!f.InFront)
+                {
+                    foreach (var w in Order)
+                    {
+                        if (!Piles.TryGetValue(w.Id, out var pile)) continue;
+                        if ((f.Clump || isLeaf) && w.Id == f.IgnoreId && t < f.IgnoreUntil) continue;
+                        int c = pile.Col(f.X);
+                        if (c < 0 || pile.Occ[c]) continue;
+                        float s = pile.Surface(c);
+                        if (prevY <= s && f.Y > s)
+                        {
+                            if (pilesSnow) pile.Add(c, f.Clump ? 1.6f : f.Size * 0.16f);
+                            else if (isRain) pile.AddWater(c, f.Kind == SceneKind.Storm ? 0.18f : 0.11f);
+                            else if (isLeaf) pile.AddLeaf(c, 0.55f, f.Kind == SceneKind.Blossoms);
+                            hitSurfaceId = w.Id;
+                            hitY = s;
+                            gone = true;
+                            break;
+                        }
+                    }
+                }
+                // Then the taskbar / bottom of the screen
+                if (!gone && !((f.Clump || isLeaf) && f.IgnoreId == GroundId && t < f.IgnoreUntil))
+                {
+                    int c = Ground.Col(f.X);
+                    if (c >= 0 && f.Y > Ground.Surface(c))
+                    {
+                        if (!Ground.Occ[c])
+                        {
+                            float gain = GroundIsTaskbar ? Cfg.TaskbarGain : 1;
+                            if (pilesSnow) Ground.Add(c, (f.Clump ? 1.6f : f.Size * 0.12f) * gain);
+                            else if (isRain) Ground.AddWater(c, (f.Kind == SceneKind.Storm ? 0.16f : 0.10f) * gain);
+                            else if (isLeaf) Ground.AddLeaf(c, 0.50f * gain, f.Kind == SceneKind.Blossoms);
+                        }
+                        if (!Ground.Occ[c])
+                        {
+                            hitSurfaceId = GroundId;
+                            hitY = Ground.Surface(c);
+                        }
+                        gone = true;
+                    }
+                }
+
+                if (gone && hitSurfaceId != -1)
+                {
+                    if (isRain)
+                    {
+                        SpawnSplash(f.X, hitY, 0.78f, 0.90f, 1.0f, f.Kind == SceneKind.Storm ? 3 : 2, f.Kind == SceneKind.Storm ? 14f : 10f);
+                    }
+                    else if (f.Clump)
+                    {
+                        if (Rnd.F(0, 1) < 0.45f) SpawnSplash(f.X, hitY, 0.96f, 0.98f, 1.0f, 2, 7f, addRipple: false);
+                    }
+                    else if (isLeaf)
+                    {
+                        if (Rnd.F(0, 1) < 0.35f)
+                        {
+                            // Keep some distinct resting leaves/flowers perched on top of the drift
+                            f.Resting = true;
+                            f.RestSurfaceId = hitSurfaceId;
+                            f.Y = hitY - 1.5f;
+                            f.Vx = 0; f.Vy = 0; f.Spin = 0;
+                            f.Life = Rnd.F(3.0f, 5.5f);
+                            gone = false;
+                        }
+                    }
+                    else if (f.Kind == SceneKind.Wind)
+                    {
+                        SpawnSplash(f.X, hitY, 0.88f, 0.94f, 1.0f, 2, 8f, addRipple: false);
+                    }
+                    else if (f.Kind == SceneKind.Sun)
+                    {
+                        f.Vy = -MathF.Abs(f.Vy) - 6f;
+                        f.Y = hitY - 2f;
+                        gone = false;
+                    }
+                }
+            }
+
+            if (!gone && !f.IsTrail && !f.IsSplash && !f.Resting)
+            {
+                // Particles that fall "behind" a window disappear (stars/fireflies/bubbles stay visible)
+                if (!f.InFront && f.Kind != SceneKind.Stars && f.Kind != SceneKind.Fireflies && f.Kind != SceneKind.Bubbles)
+                    foreach (var w in Order) if (w.Contains(f.X, f.Y)) { gone = true; break; }
+                if (f.Kind == SceneKind.Bubbles && f.Y < -10)
+                {
+                    SpawnBubbleBlast(f.X, 10f, f.Size, f.R, f.G, f.B);
+                    gone = true;
+                }
+                else if (f.Y > H + 20) gone = true;
+                if (f.Clump && (f.X < -80 || f.X > W + 80)) gone = true;
+            }
+
+            if (gone) Recycle(i);
+            else if (!f.Clump && !f.IsTrail && !f.IsSplash) normal++;
+        }
+
+        if (eff == SceneKind.Off) return;
+        int target = eff switch
+        {
+            SceneKind.Storm => (int)(Cfg.TargetFlakes * 1.35f),
+            SceneKind.Stars => Math.Min(110, Cfg.TargetFlakes / 2),
+            SceneKind.Fireflies => Math.Min(55, Cfg.TargetFlakes / 4),
+            SceneKind.Bubbles => Math.Min(45, Cfg.TargetFlakes / 5),
+            SceneKind.Sun => Math.Min(80, Cfg.TargetFlakes / 3),
+            SceneKind.Leaves or SceneKind.Blossoms => Math.Min(130, Cfg.TargetFlakes / 2),
+            _ => Cfg.TargetFlakes,
+        };
+        int deficit = Math.Min(8, target - normal);
+        for (int k = 0; k < deficit; k++) SpawnFlake(eff is SceneKind.Stars or SceneKind.Fireflies or SceneKind.Sun ? Rnd.F(10, H - 30) : null);
+    }
+
+    // MARK: Fairy lights
+
+    /// Hang a string of lights on every window, following it when it moves
+    void UpdateLights()
+    {
+        if (!LightsOn) { Lights.Clear(); return; }
+        var alive = new HashSet<long>();
+        for (int i = 0; i < Order.Count; i++)
+        {
+            var w = Order[i];
+            alive.Add(w.Id);
+            if (!Lights.TryGetValue(w.Id, out var s))
+            {
+                s = new LightString { HungAt = t };
+                Lights[w.Id] = s;
+            }
+            s.UpdateSwing(t);
+            int front = i;
+            s.Place(w, (x, y) =>
+            {
+                if (y < 0) return true;
+                for (int j = 0; j < front; j++) if (Order[j].Contains(x, y)) return true;
+                return false;
+            });
+        }
+        var dead = new List<long>();
+        foreach (var id in Lights.Keys) if (!alive.Contains(id)) dead.Add(id);
+        foreach (var id in dead) Lights.Remove(id);
+    }
+
+    // MARK: Grabbing & snowmen
+
+    /// The overlay normally lets every click through. Only while the mouse is over a snowball (or dragging one)
+    /// does it catch clicks, so you can grab the ball without clicking the window underneath.
+    public bool WantsMouse(float mx, float my) =>
+        CraneDragging || HitCrane(mx, my) || dragBall != null || BallAt(mx, my) != null;
+
+    bool HitCrane(float mx, float my)
+    {
+        if (!CraneOn || (Crane.SurfaceId == -1 && Crane.State == CraneState.Patrol)) return false;
+        if (mx < Crane.X - 28 || mx > Crane.X + 28 || my < Crane.Y - 32 || my > Crane.Y + 4) return false;
+        if (Crane.SurfaceOrderIndex > 0 && IsPointOccluded(mx, my, Crane.SurfaceOrderIndex)) return false;
+        return true;
+    }
+
+    public void SetCraneEnabled(bool on)
+    {
+        if (CraneOn == on) return;
+        CraneOn = on;
+        CraneDragging = false;
+        if (on) { Crane.SurfaceId = -1; Crane.State = CraneState.Patrol; }
+    }
+
+    /// The visible, resting snowball under a point (top of a stack first)
+    Snowball BallAt(float mx, float my)
+    {
+        Snowball best = null;
+        foreach (var b in Balls)
+        {
+            if (b.Falling || b.Hidden) continue;
+            float dx = mx - b.X, dy = my - b.Y;
+            if (dx * dx + dy * dy <= (b.R + 2) * (b.R + 2) && (best == null || b.Y < best.Y)) best = b;
+        }
+        return best;
+    }
+
+    Snowball Above(Snowball b) { foreach (var x in Balls) if (x.Below == b) return x; return null; }
+
+    static Snowball BaseOf(Snowball b) { while (b.Below != null) b = b.Below; return b; }
+
+    /// Balls in a stack from the bottom up
+    List<Snowball> Stack(Snowball bottom)
+    {
+        var list = new List<Snowball> { bottom };
+        for (var a = Above(bottom); a != null && list.Count < 10; a = Above(a)) list.Add(a);
+        return list;
+    }
+
+    public bool MouseDown(float mx, float my)
+    {
+        if (HitCrane(mx, my))
+        {
+            CraneDragging = true;
+            Crane.State = CraneState.Dragging;
+            Crane.SurfaceId = -1;
+            Crane.SurfaceOrderIndex = -1;
+            craneDragOx = Crane.X - mx; craneDragOy = Crane.Y - my;
+            craneDragVx = craneDragVy = 0;
+            return true;
+        }
+        var b = BallAt(mx, my);
+        if (b == null) return false;
+        // Anything stacked on top of the grabbed ball tumbles off
+        for (var a = Above(b); a != null;)
+        {
+            var next = Above(a);
+            a.Drop(Rnd.F(-50, 50), -Rnd.F(40, 100));
+            a = next;
+        }
+        foreach (var x in Stack(BaseOf(b))) x.Decor = 0;
+        b.Pile = null;
+        b.Below = null;
+        b.Dragging = true;
+        dragBall = b;
+        activeBall = null;
+        dragOx = b.X - mx; dragOy = b.Y - my;
+        dragTx = mx; dragTy = my;
+        dragVx = dragVy = 0;
+        return true;
+    }
+
+    public void MouseUp()
+    {
+        if (CraneDragging)
+        {
+            DropCrane();
+            return;
+        }
+        var b = dragBall;
+        if (b == null) return;
+        dragBall = null;
+        b.Dragging = false;
+        var target = StackTarget(b);
+        if (target != null)
+        {
+            b.Below = target;
+            b.Vx = b.Vy = 0;
+            var st = Stack(BaseOf(b));
+            if (st.Count == 3) { st[1].Decor = 2; st[2].Decor = 1; }   // three stacked balls become a snowman
+        }
+        else
+        {
+            // Let go: it falls (with a bit of the throw) and lands on whatever is below
+            b.Drop(Math.Clamp(dragVx * 0.5f, -600, 600), Math.Clamp(dragVy * 0.5f, -400, 400));
+        }
+    }
+
+    void StepDrag(Snowball b, float dt, float mx, float my)
+    {
+        dragTx = mx; dragTy = my;
+        float tx = dragTx + dragOx, ty = dragTy + dragOy;
+        if (dt > 0)
+        {
+            dragVx = dragVx * 0.7f + (tx - b.X) / dt * 0.3f;
+            dragVy = dragVy * 0.7f + (ty - b.Y) / dt * 0.3f;
+        }
+        b.Rot += (tx - b.X) / b.R;
+        b.X = tx; b.Y = ty;
+        lastMx = mx;
+    }
+
+    /// A ball dropped just above another ball (that isn't already a full snowman) gets stacked on it
+    Snowball StackTarget(Snowball b)
+    {
+        Snowball best = null;
+        float bestDist = float.MaxValue;
+        foreach (var c in Balls)
+        {
+            if (c == b || c.Falling || c.Dragging || c.Hidden) continue;
+            if (Above(c) != null || Stack(BaseOf(c)).Count >= 3) continue;
+            float dx = MathF.Abs(b.X - c.X), dy = c.Y - b.Y;      // dy > 0: b is above c
+            if (dx < c.R * 0.9f + b.R * 0.3f && dy > 0 && dy < c.R + b.R + 30 && dx < bestDist) { best = c; bestDist = dx; }
+        }
+        return best;
+    }
+
+    // MARK: Rolling snowballs
+
+    /// Is the mouse inside the snow band of this pile (a bit below the edge up to a bit above the snow)?
+    static bool MouseOver(Pile p, float mx, float my)
+    {
+        int c = p.Col(mx);
+        if (c < 0 || p.Occ[c]) return false;
+        return my <= p.TopY + 8 && my >= p.TopY - MathF.Max(p.H[c], 2f) - 18;
+    }
+
+    /// Which snow surface is the mouse hovering over? Taskbar first, then windows front to back, then the ground.
+    Pile SurfaceUnderMouse(float mx, float my)
+    {
+        // Hovering over a snowball counts as hovering over the snow it sits on, so pushing a big ball stays smooth
+        foreach (var b in Balls)
+        {
+            if (b.Falling || b.Dragging || b.Hidden || b.Below != null || b.Pile == null) continue;
+            var p = b.Pile;
+            if (MathF.Abs(mx - b.X) < b.R + 18 && my <= p.TopY + 10 && my >= p.TopY - 2 * b.R - 14) return p;
+        }
+        if (GroundIsTaskbar)
+        {
+            if (MouseOver(Ground, mx, my)) return Ground;
+            if (my >= Ground.TopY) return null;              // over the taskbar itself
+        }
+        foreach (var w in Order)
+        {
+            if (Piles.TryGetValue(w.Id, out var p) && MouseOver(p, mx, my)) return p;
+            if (w.Contains(mx, my)) return null;             // over a window's content
+        }
+        if (!GroundIsTaskbar && MouseOver(Ground, mx, my)) return Ground;
+        return null;
+    }
+
+    void UpdateRolling(float mx, float my)
+    {
+        float dx = float.IsNaN(lastMx) ? 0 : mx - lastMx;
+        lastMx = mx;
+        var p = SurfaceUnderMouse(mx, my);
+        if (p == null) { activeBall = null; return; }
+        if (MathF.Abs(dx) <= 0.05f) return;
+
+        // Keep rolling the current ball, pick up a resting one under the mouse, or start a new one
+        Snowball b = null;
+        if (activeBall != null && activeBall.Pile == p && Above(activeBall) == null &&
+            MathF.Abs(activeBall.X - (mx - dx)) < activeBall.R + 60)
+        {
+            b = activeBall;
+        }
+        else
+        {
+            Snowball resting = null;
+            foreach (var x in Balls) if (!x.Falling && x.Pile == p && MathF.Abs(x.X - mx) < x.R + 12) { resting = x; break; }
+            if (resting != null)
+            {
+                if (Above(resting) != null) { activeBall = null; return; }   // don't roll the bottom of a snowman
+                b = resting;
+            }
+            else
+            {
+                int c = p.Col(mx);
+                float maxH = 0;
+                if (c >= 0)
+                {
+                    int c0 = Math.Max(0, c - 2), c1 = Math.Min(p.Count - 1, c + 2);
+                    for (int k = c0; k <= c1; k++) if (!p.Occ[k] && p.H[k] > maxH) maxH = p.H[k];
+                }
+                if (c < 0 || maxH <= 0.7f) { activeBall = null; return; }
+                b = new Snowball { X = mx, Pile = p };
+                b.Y = p.TopY - b.R + 1.5f;
+                Balls.Add(b);
+                TrimBalls(b);
+            }
+        }
+        activeBall = b;
+
+        // Move the ball to the mouse, staying on the surface
+        float lo = p.MinX + b.R, hi = p.MinX + p.Width - b.R;
+        float newX = lo < hi ? Math.Clamp(mx, lo, hi) : b.X;
+        float moved = newX - b.X;
+        if (MathF.Abs(moved) <= 0.01f) return;
+        float oldX = b.X;
+        Roll(b, p, newX);
+        Push(b, oldX, moved > 0 ? 1 : -1, p);
+    }
+
+    /// Roll a ball to newX: it picks up snow from the columns it passes over and grows
+    void Roll(Snowball b, Pile p, float newX)
+    {
+        float moved = newX - b.X;
+        if (MathF.Abs(moved) <= 0.01f) return;
+        if (b.R < Cfg.BallMaxRadius)
+        {
+            float collected = 0;
+            float from = MathF.Min(b.X, newX) - b.R * 0.8f;
+            float to = MathF.Max(b.X, newX) + b.R * 0.8f;
+            float frac = MathF.Min(0.6f, 0.6f * MathF.Abs(moved) / (1.6f * b.R));
+            int c0 = p.Col(MathF.Max(from, p.MinX)), c1 = p.Col(MathF.Min(to, p.MinX + p.Width - 0.1f));
+            if (c0 >= 0 && c1 >= 0)
+            {
+                for (int c = c0; c <= c1; c++)
+                {
+                    if (p.Occ[c]) continue;
+                    float take = p.H[c] * frac;
+                    p.H[c] -= take;
+                    collected += take;
+                }
+                p.Dirty = true;
+            }
+            // Ball area grows by the snow area it picked up
+            float area = MathF.PI * b.R * b.R + collected * Cfg.ColW * 0.8f;
+            b.R = MathF.Min(Cfg.BallMaxRadius, MathF.Sqrt(area / MathF.PI));
+        }
+        b.X = newX;
+        b.Rot += moved / b.R;
+    }
+
+    /// The moving ball pushes any ball it touches in front of it; that ball can push the next one, and so on.
+    /// A ball pushed past the end of a surface falls off.
+    void Push(Snowball b, float oldX, float dir, Pile p)
+    {
+        var ahead = new List<Snowball>();
+        foreach (var o in Balls)
+            if (o != b && !o.Falling && !o.Dragging && o.Pile == p && (o.X - oldX) * dir > 0) ahead.Add(o);
+        ahead.Sort((a, c) => MathF.Abs(a.X - oldX).CompareTo(MathF.Abs(c.X - oldX)));
+        var pusher = b;
+        foreach (var o in ahead)
+        {
+            float need = pusher.X + dir * (pusher.R + o.R);   // where o must be to just touch the pusher
+            if ((need - o.X) * dir <= 0) break;              // not touching: the chain stops here
+            float lo = p.MinX + o.R, hi = p.MinX + p.Width - o.R;
+            if (need < lo || need > hi)
+            {
+                o.X = need;
+                o.Drop(dir * 140, -40);                      // pushed off the edge
+            }
+            else Roll(o, p, need);
+            pusher = o;
+        }
+    }
+
+    void TrimBalls(Snowball keep)
+    {
+        while (Balls.Count > Cfg.MaxBalls)
+        {
+            int i = Balls.FindIndex(x => !x.Falling && !x.Dragging && x.Decor == 0 && x != keep && x != activeBall);
+            if (i < 0) break;
+            Balls.RemoveAt(i);
+        }
+    }
+
+    void StepBalls(float dt)
+    {
+        for (int i = Balls.Count - 1; i >= 0; i--)
+        {
+            var b = Balls[i];
+            bool gone = false;
+            if (b.Falling)
+            {
+                b.Decor = 0;
+                b.Hidden = false;
+                float prevBottom = b.Y + b.R;
+                b.Vy += Cfg.Gravity * dt;
+                b.X += b.Vx * dt;
+                b.Y += b.Vy * dt;
+                b.Rot += b.Vx * dt / b.R;
+                var p = b.Vy > 0 ? LandingSurface(b.X, prevBottom, b.Y + b.R) : null;
+                if (p != null) { Splat(b, p); gone = true; }   // falling snowballs burst into a heap of snow
+                else if (b.Y > H + b.R * 2 || b.X < -100 || b.X > W + 100) gone = true;
+            }
+            else if (b.Dragging)
+            {
+                // position is set by StepDrag
+            }
+            else if (b.Below != null)
+            {
+                var u = b.Below;
+                if (u.Falling || u.Dragging || !Balls.Contains(u))
+                    b.Drop(u.Vx + Rnd.F(-40, 40), MathF.Min(u.Vy, 0) - Rnd.F(30, 80));
+                else
+                {
+                    b.X = u.X;
+                    b.Y = u.Y - u.R - b.R * 0.82f;   // sits slightly sunk into the ball below
+                    b.Hidden = u.Hidden;
+                }
+            }
+            else if (b.Pile != null)
+            {
+                int c = b.Pile.Col(b.X);
+                b.Hidden = c < 0 || b.Pile.Occ[c];   // hidden behind a window in front
+                b.Y = b.Pile.TopY - b.R + 1.5f;      // sits slightly sunk into the snow
+            }
+            else b.Drop(0, 0);                       // lost its support
+
+            if (gone)
+            {
+                if (b == activeBall) activeBall = null;
+                Balls.RemoveAt(i);
+            }
+        }
+    }
+
+    /// First surface a falling ball hits between two heights (y down): window tops front to back,
+    /// then the taskbar / bottom of the screen, which catches everything.
+    Pile LandingSurface(float x, float top, float bottom)
+    {
+        foreach (var w in Order)
+        {
+            if (!Piles.TryGetValue(w.Id, out var p)) continue;
+            int c = p.Col(x);
+            if (c < 0 || p.Occ[c]) continue;
+            float s = p.Surface(c);
+            if (top <= s && bottom > s) return p;
+        }
+        int g = Ground.Col(x);
+        if (g >= 0 && bottom > Ground.Surface(g)) return Ground;
+        return null;
+    }
+
+    /// A falling ball bursts where it lands: its snow becomes a mound on that surface, plus a puff of powder
+    void Splat(Snowball b, Pile p)
+    {
+        int c0 = p.Col(b.X);
+        if (c0 >= 0)
+        {
+            float snow = MathF.PI * b.R * b.R * 0.7f / Cfg.ColW;   // ball area -> total column height
+            int half = Math.Max(2, (int)(b.R * 1.4f / Cfg.ColW));
+            float sum = 0;
+            for (int o = -half; o <= half; o++) sum += 1 - MathF.Abs(o) / (half + 1f);
+            for (int o = -half; o <= half; o++)
+            {
+                int i = c0 + o;
+                if (i < 0 || i >= p.Count || p.Occ[i]) continue;
+                float w = (1 - MathF.Abs(o) / (half + 1f)) / sum;
+                p.H[i] = MathF.Min(p.Caps[i], p.H[i] + snow * w);
+            }
+            p.Dirty = true;
+        }
+        int n = Math.Min(14, (int)(b.R * 0.6f) + 2);
+        for (int k = 0; k < n; k++)
+            SpawnClump(b.X + Rnd.F(-b.R, b.R), b.Y + b.R * 0.5f - Rnd.F(0, b.R * 0.5f),
+                       b.Vx * 0.2f + Rnd.F(-90, 90), -Rnd.F(60, 180), BurstId);
+    }
+
+    // MARK: Snow-clearing crane
+
+    static float SmoothStep(float u) { u = Math.Clamp(u, 0, 1); return u * u * (3 - 2 * u); }
+    static float Lerp(float a, float b, float u) => a + (b - a) * u;
+
+    bool IsPointOccluded(float x, float y, int orderIndex)
+    {
+        if (x < 0 || x > W || y < 0) return true;
+        int limit = orderIndex < 0 ? Order.Count : orderIndex;
+        for (int j = 0; j < limit; j++) if (Order[j].Contains(x, y)) return true;
+        return false;
+    }
+
+    bool TryGetSurface(long id, out Pile pile, out int orderIndex)
+    {
+        if (id == GroundId)
+        {
+            pile = Ground;
+            orderIndex = -1;
+            return Ground != null;
+        }
+        for (int i = 0; i < Order.Count; i++)
+        {
+            if (Order[i].Id == id && Piles.TryGetValue(id, out pile))
+            {
+                orderIndex = i;
+                return true;
+            }
+        }
+        pile = null;
+        orderIndex = -1;
+        return false;
+    }
+
+    bool FindSnowiestColumn(Pile p, float fromX, float minHeight, out float colX)
+    {
+        int bestC = -1;
+        float bestScore = float.MinValue;
+        for (int c = 0; c < p.Count; c++)
+        {
+            if (p.Occ[c] || p.H[c] < minHeight) continue;
+            float cx = p.ColX(c);
+            float dist = MathF.Abs(cx - fromX);
+            float score = p.H[c] * 25f - dist;   // prefer nearby substantial snow
+            if (score > bestScore) { bestScore = score; bestC = c; }
+        }
+        if (bestC >= 0) { colX = p.ColX(bestC); return true; }
+        colX = 0;
+        return false;
+    }
+
+    bool PickCraneTarget(out long targetId, out float targetX, out float targetY, bool requireSnow)
+    {
+        // Prefer frontmost visible windows with snow, then taskbar/ground
+        for (int i = 0; i < Order.Count; i++)
+        {
+            var w = Order[i];
+            if (w.Width < 110 || !Piles.TryGetValue(w.Id, out var p)) continue;
+            if (FindSnowiestColumn(p, Crane.X, requireSnow ? 1.8f : Cfg.CraneMinSnow, out float sx))
+            {
+                float clampedX = Math.Clamp(sx, p.MinX + 22, p.MinX + p.Width - 22);
+                if (!IsPointOccluded(clampedX, p.TopY - 12, i))
+                {
+                    targetId = w.Id; targetX = clampedX; targetY = p.TopY;
+                    return true;
+                }
+            }
+        }
+        if (Ground != null && FindSnowiestColumn(Ground, Crane.X, requireSnow ? 1.8f : Cfg.CraneMinSnow, out float gx))
+        {
+            float clampedX = Math.Clamp(gx, 24, MathF.Max(24, W - 24));
+            targetId = GroundId; targetX = clampedX; targetY = Ground.TopY;
+            return true;
+        }
+        if (!requireSnow)
+        {
+            for (int i = 0; i < Order.Count; i++)
+            {
+                var w = Order[i];
+                if (w.Width < 110) continue;
+                float cx = Math.Clamp(w.L + w.Width * 0.5f, w.L + 22, w.R - 22);
+                if (!IsPointOccluded(cx, w.T - 12, i))
+                {
+                    targetId = w.Id; targetX = cx; targetY = w.T;
+                    return true;
+                }
+            }
+            if (Ground != null)
+            {
+                targetId = GroundId; targetX = Math.Clamp(W * 0.5f, 24, MathF.Max(24, W - 24)); targetY = Ground.TopY;
+                return true;
+            }
+        }
+        targetId = -1; targetX = 0; targetY = 0;
+        return false;
+    }
+
+    bool HasSnowAhead(Pile p, float x, int dir, float minHeight)
+    {
+        for (int c = 0; c < p.Count; c++)
+        {
+            if (p.Occ[c] || p.H[c] < minHeight) continue;
+            float cx = p.ColX(c);
+            if ((cx - x) * dir > 4f) return true;
+        }
+        return false;
+    }
+
+    void StepCraneDrag(float dt, float mx, float my)
+    {
+        float tx = Math.Clamp(mx + craneDragOx, 22, W - 22);
+        float ty = Math.Clamp(my + craneDragOy, 28, H - 4);
+        if (dt > 0)
+        {
+            craneDragVx = craneDragVx * 0.7f + (tx - Crane.X) / dt * 0.3f;
+            craneDragVy = craneDragVy * 0.7f + (ty - Crane.Y) / dt * 0.3f;
+        }
+        if (MathF.Abs(tx - Crane.X) > 1.5f) Crane.Dir = tx > Crane.X ? 1 : -1;
+        Crane.X = tx;
+        Crane.Y = ty;
+        Crane.BladeDrop = Lerp(Crane.BladeDrop, 0f, MathF.Min(1, dt * 10));
+        if (Crane.BladeSnow > 0.2f && Rnd.F(0, 1) < 0.25f)
+        {
+            Crane.BladeSnow = MathF.Max(0, Crane.BladeSnow - 0.6f);
+            SpawnClump(Crane.X + Crane.Dir * 22f, Crane.Y - 4f, Rnd.F(-30, 30), Rnd.F(10, 40), BurstId);
+        }
+    }
+
+    void DropCrane()
+    {
+        CraneDragging = false;
+        // Snap onto a window top if dropped directly on its titlebar area
+        for (int i = 0; i < Order.Count; i++)
+        {
+            var w = Order[i];
+            if (w.Width < 90 || Crane.X < w.L + 12 || Crane.X > w.R - 12) continue;
+            if (Crane.Y >= w.T - 12 && Crane.Y <= w.T + 26 && !IsPointOccluded(Crane.X, w.T - 10, i))
+            {
+                Crane.X = Math.Clamp(Crane.X, w.L + 20, w.R - 20);
+                Crane.Y = w.T;
+                Crane.Vx = Crane.Vy = 0;
+                Crane.SurfaceId = w.Id;
+                Crane.SurfaceOrderIndex = i;
+                Crane.State = CraneState.Patrol;
+                Crane.BladeDrop = 1f;
+                return;
+            }
+        }
+        if (Ground != null && Crane.Y >= Ground.TopY - 12)
+        {
+            Crane.Y = Ground.TopY;
+            Crane.Vx = Crane.Vy = 0;
+            Crane.SurfaceId = GroundId;
+            Crane.SurfaceOrderIndex = -1;
+            Crane.State = CraneState.Patrol;
+            Crane.BladeDrop = 1f;
+            return;
+        }
+        Crane.State = CraneState.Falling;
+        Crane.SurfaceId = -1;
+        Crane.SurfaceOrderIndex = -1;
+        Crane.Vx = Math.Clamp(craneDragVx * 0.35f, -320, 320);
+        Crane.Vy = Math.Clamp(craneDragVy * 0.35f, -180, 220);
+    }
+
+    void SpillBladeSnow(Pile p, long surfaceId)
+    {
+        if (Crane.BladeSnow <= 0.05f) { Crane.BladeSnow = 0; return; }
+        float spillX = Crane.Dir > 0 ? p.MinX + p.Width + 6f : p.MinX - 6f;
+        float spillY = p.TopY - 4f;
+        int cnt = Math.Clamp((int)(4 + Crane.BladeSnow * 0.65f), 4, 24);
+        for (int k = 0; k < cnt; k++)
+            SpawnClump(spillX + Rnd.F(-4, 4), spillY - Rnd.F(0, 10),
+                       Crane.Dir * Rnd.F(35, 95), Rnd.F(-10, 35), surfaceId);
+        Crane.BladeSnow = 0;
+    }
+
+    void PushSnowWithBlade(Pile p, float oldX, float newX, long surfaceId)
+    {
+        float oldBlade = oldX + Crane.Dir * 21f, newBlade = newX + Crane.Dir * 21f;
+        float lo = MathF.Min(oldBlade, newBlade) - 4f, hi = MathF.Max(oldBlade, newBlade) + 4f;
+        // Also keep tracks clear behind the blade
+        float tLo = MathF.Min(lo, newX - 16f), tHi = MathF.Max(hi, newX + 16f);
+        int c0 = p.Col(MathF.Max(p.MinX, tLo)), c1 = p.Col(MathF.Min(p.MinX + p.Width - 0.1f, tHi));
+        if (c0 >= 0 && c1 >= 0)
+        {
+            bool dirty = false;
+            for (int c = c0; c <= c1; c++)
+            {
+                if (p.Occ[c]) continue;
+                if (p.W[c] > 0.6f && Rnd.F(0, 1) < 0.18f)
+                {
+                    SpawnSplash(p.ColX(c), p.TopY - p.W[c], 0.68f, 0.88f, 1.0f, 1, 7f, addRipple: false);
+                    p.W[c] *= 0.65f;
+                    p.WaterDirty = true;
+                }
+                if (p.L[c] > 0.1f) { p.L[c] = 0; p.LeafDirty = true; }
+                if (p.H[c] <= 0.05f) continue;
+                float taken = p.H[c];
+                p.H[c] = 0;
+                Crane.BladeSnow += taken;
+                dirty = true;
+            }
+            if (dirty) p.Dirty = true;
+            if (Crane.BladeSnow > 3f && Rnd.F(0, 1) < 0.06f)
+                SpawnClump(newBlade + Crane.Dir * 3f, p.TopY - 4f, Crane.Dir * Rnd.F(25, 65), -Rnd.F(20, 55), surfaceId);
+        }
+
+        // Also wake & fling any resting leaves/petals along the plow path
+        foreach (var f in Flakes)
+        {
+            if (f.Resting && f.RestSurfaceId == surfaceId && f.X >= tLo && f.X <= tHi)
+            {
+                f.Resting = false; f.RestSurfaceId = -1;
+                f.IgnoreId = surfaceId; f.IgnoreUntil = t + 0.45f;
+                f.Vx = Crane.Dir * Rnd.F(55, 115);
+                f.Vy = -Rnd.F(25, 65);
+                f.Spin = Rnd.F(-3.5f, 3.5f);
+            }
+        }
+
+        // Push any resting snowballs ahead of the blade; if pushed past the edge they fall off too
+        foreach (var b in Balls)
+        {
+            if (b.Falling || b.Dragging || b.Pile != p || b.Below != null) continue;
+            if (MathF.Abs(b.X - newBlade) < b.R + 5f && (b.X - newX) * Crane.Dir > -4f)
+            {
+                float targetX = newBlade + Crane.Dir * (b.R + 5f);
+                if (targetX < p.MinX + b.R * 0.4f || targetX > p.MinX + p.Width - b.R * 0.4f)
+                    b.Drop(Crane.Dir * 95f, -30f);
+                else
+                    Roll(b, p, targetX);
+            }
+        }
+    }
+
+    void StepCrane(float dt)
+    {
+        // Initial spawn: drop gently onto the frontmost visible snowy window (or taskbar)
+        if (Crane.SurfaceId == -1 && Crane.State == CraneState.Patrol)
+        {
+            long tid; float tx, ty;
+            if (PickCraneTarget(out tid, out tx, out ty, requireSnow: true) ||
+                PickCraneTarget(out tid, out tx, out ty, requireSnow: false))
+            {
+                Crane.ResetTo(tx, MathF.Max(0, ty - 55), -1, CraneState.Falling);
+            }
+            return;
+        }
+
+        if (Crane.State == CraneState.Falling)
+        {
+            float prevY = Crane.Y;
+            Crane.Vy += Cfg.Gravity * dt;
+            Crane.Vx *= MathF.Max(0, 1 - 1.5f * dt);
+            Crane.X = Math.Clamp(Crane.X + Crane.Vx * dt, 22, W - 22);
+            Crane.Y += Crane.Vy * dt;
+            Crane.BladeDrop = Lerp(Crane.BladeDrop, 0.35f, MathF.Min(1, dt * 8));
+
+            if (Crane.Vy > 0)
+            {
+                for (int i = 0; i < Order.Count; i++)
+                {
+                    var w = Order[i];
+                    if (w.Width < 90 || Crane.X < w.L + 12 || Crane.X > w.R - 12) continue;
+                    if (prevY <= w.T && Crane.Y >= w.T && !IsPointOccluded(Crane.X, w.T - 10, i))
+                    {
+                        Crane.X = Math.Clamp(Crane.X, w.L + 20, w.R - 20);
+                        Crane.Y = w.T;
+                        Crane.Vx = Crane.Vy = 0;
+                        Crane.SurfaceId = w.Id;
+                        Crane.SurfaceOrderIndex = i;
+                        Crane.State = CraneState.Patrol;
+                        Crane.BladeDrop = 1f;
+                        return;
+                    }
+                }
+                if (Ground != null && Crane.Y >= Ground.TopY)
+                {
+                    Crane.Y = Ground.TopY;
+                    Crane.Vx = Crane.Vy = 0;
+                    Crane.SurfaceId = GroundId;
+                    Crane.SurfaceOrderIndex = -1;
+                    Crane.State = CraneState.Patrol;
+                    Crane.BladeDrop = 1f;
+                    return;
+                }
+            }
+            if (Crane.Y > H - 4)
+            {
+                Crane.Y = Ground?.TopY ?? H;
+                Crane.Vx = Crane.Vy = 0;
+                Crane.SurfaceId = GroundId;
+                Crane.State = CraneState.Patrol;
+            }
+            return;
+        }
+
+        if (!TryGetSurface(Crane.SurfaceId, out var p, out int orderIdx))
+        {
+            Crane.SurfaceId = -1;
+            Crane.State = CraneState.Falling;
+            Crane.Vx = Crane.Vy = 0;
+            return;
+        }
+        Crane.SurfaceOrderIndex = orderIdx;
+        Crane.Y = p.TopY;
+        Crane.BladeDrop = Lerp(Crane.BladeDrop, 1f, MathF.Min(1, dt * 10));
+
+        if (Crane.EdgePause > 0) { Crane.EdgePause -= dt; return; }
+
+        float minX = p.MinX + 20, maxX = p.MinX + p.Width - 20;
+        if (minX > maxX) minX = maxX = p.MinX + p.Width * 0.5f;
+
+        // Keep pushing in Dir if carrying snow or if snow lies ahead; otherwise turn around if snow is behind
+        if (Crane.BladeSnow <= 0.1f && !HasSnowAhead(p, Crane.X, Crane.Dir, Cfg.CraneMinSnow) &&
+            HasSnowAhead(p, Crane.X, -Crane.Dir, Cfg.CraneMinSnow))
+        {
+            Crane.Dir = -Crane.Dir;
+        }
+
+        float targetEdge = Crane.Dir > 0 ? maxX : minX;
+        bool hasAnySnow = Crane.BladeSnow > 0.1f || FindSnowiestColumn(p, Crane.X, Cfg.CraneMinSnow, out _);
+        float speed = (hasAnySnow ? Cfg.CraneSpeed * 1.15f : Cfg.CraneSpeed * 0.6f) * Crane.SpeedMultiplier;
+
+        float oldX = Crane.X;
+        float step = speed * dt;
+        float dx = targetEdge - Crane.X;
+        if (MathF.Abs(dx) > 1.5f)
+        {
+            float move = MathF.Abs(dx) <= step ? dx : MathF.Sign(dx) * step;
+            Crane.X += move;
+            Crane.WheelPhase += move / 5.5f;
+            PushSnowWithBlade(p, oldX, Crane.X, Crane.SurfaceId);
+        }
+        else
+        {
+            Crane.X = targetEdge;
+            PushSnowWithBlade(p, oldX, Crane.X, Crane.SurfaceId);
+            SpillBladeSnow(p, Crane.SurfaceId);
+            Crane.Dir = -Crane.Dir;
+            Crane.EdgePause = 0.25f;
+        }
+    }
+}
+
+// MARK: - Software renderer into a premultiplied BGRA buffer
+
+unsafe static class Render
+{
+    static uint* clipBuf;
+    static int clipBw, clipCount;
+    static float clipScale;
+    static List<Win> clipWins;
+
+    static void Blend(uint* p, float a, float r, float g, float b)
+    {
+        if (a <= 0.003f) return;
+        if (clipCount > 0)
+        {
+            long idx = p - clipBuf;
+            int py = (int)(idx / clipBw);
+            int px = (int)(idx - (long)py * clipBw);
+            float lx = (px + 0.5f) / clipScale, ly = (py + 0.5f) / clipScale;
+            for (int i = 0; i < clipCount; i++) if (clipWins[i].Contains(lx, ly)) return;
+        }
+        if (a > 1) a = 1;
+        uint d = *p;
+        float inv = 1 - a;
+        uint nb = (uint)MathF.Min(255, b * a * 255 + (d & 0xFF) * inv + 0.5f);
+        uint ng = (uint)MathF.Min(255, g * a * 255 + ((d >> 8) & 0xFF) * inv + 0.5f);
+        uint nr = (uint)MathF.Min(255, r * a * 255 + ((d >> 16) & 0xFF) * inv + 0.5f);
+        uint na = (uint)MathF.Min(255, a * 255 + (d >> 24) * inv + 0.5f);
+        *p = (na << 24) | (nr << 16) | (ng << 8) | nb;
+    }
+
+    // Soft round flake: solid center, fading edge
+    public static void Disc(uint* buf, int bw, int bh, float cx, float cy, float radius, float alpha)
+    {
+        int x0 = Math.Max(0, (int)MathF.Floor(cx - radius)), x1 = Math.Min(bw - 1, (int)MathF.Ceiling(cx + radius));
+        int y0 = Math.Max(0, (int)MathF.Floor(cy - radius)), y1 = Math.Min(bh - 1, (int)MathF.Ceiling(cy + radius));
+        float inv = 1 / radius;
+        for (int y = y0; y <= y1; y++)
+        {
+            float dy = (y + 0.5f - cy) * inv;
+            uint* row = buf + (long)y * bw;
+            for (int x = x0; x <= x1; x++)
+            {
+                float dx = (x + 0.5f - cx) * inv;
+                float d = MathF.Sqrt(dx * dx + dy * dy);
+                if (d >= 1) continue;
+                float a = d < 0.45f ? 1 - 0.4f * (d / 0.45f) : 0.6f * (1 - (d - 0.45f) / 0.55f);
+                Blend(row + x, a * alpha, 1, 1, 1);
+            }
+        }
+    }
+
+    // A pile: 3D-shaded snow mound, shimmering water puddle, and multi-tone autumn leaf / blossom drift
+    public static void Pile(uint* buf, int bw, int bh, Pile p, float t, float s)
+    {
+        int px0 = Math.Max(0, (int)MathF.Floor(p.MinX * s)), px1 = Math.Min(bw - 1, (int)MathF.Ceiling((p.MinX + p.Width) * s));
+        float baseY = p.TopY * s;
+        for (int px = px0; px <= px1; px++)
+        {
+            // Interpolate the height between column centres for a smooth outline
+            float u = ((px + 0.5f) / s - p.MinX) / Cfg.ColW - 0.5f;
+            int c0 = (int)MathF.Floor(u);
+            float fr = u - c0;
+            int ca = Math.Clamp(c0, 0, p.Count - 1), cb = Math.Clamp(c0 + 1, 0, p.Count - 1);
+            if (p.Occ[fr < 0.5f ? ca : cb]) continue;
+            float h = (p.H[ca] * (1 - fr) + p.H[cb] * fr) * s;
+            float wh = (p.W[ca] * (1 - fr) + p.W[cb] * fr) * s;
+            float lh = (p.L[ca] * (1 - fr) + p.L[cb] * fr) * s;
+
+            if (lh >= 0.3f * s && lh > h)
+            {
+                float lTop = baseY - lh;
+                int yLTop = (int)MathF.Floor(lTop);
+                float tone = 0.5f + 0.5f * MathF.Sin(px * 0.19f + 0.8f * MathF.Cos(px * 0.07f));
+                float lr = p.LeafIsPink ? (0.94f + 0.06f * tone) : (0.82f + 0.14f * tone);
+                float lg = p.LeafIsPink ? (0.58f + 0.18f * tone) : (0.28f + 0.32f * tone);
+                float lb = p.LeafIsPink ? (0.74f + 0.14f * tone) : (0.08f + 0.08f * tone);
+                for (int y = Math.Max(0, yLTop); y < Math.Min(bh, (int)MathF.Ceiling(baseY)); y++)
+                {
+                    float cov = y == yLTop ? 1 - (lTop - yLTop) : 1;
+                    float depth = (y - lTop) / MathF.Max(1f, lh);
+                    float shade = 1.0f - depth * 0.28f;
+                    Blend(buf + (long)y * bw + px, 0.90f * cov, MathF.Min(1f, lr * shade), MathF.Min(1f, lg * shade), MathF.Min(1f, lb * shade));
+                }
+            }
+
+            if (wh >= 0.3f * s && wh > h)
+            {
+                float wTop = baseY - wh;
+                int yWTop = (int)MathF.Floor(wTop);
+                float shimmer = 0.5f + 0.5f * MathF.Sin(px * 0.09f + t * 5.0f);
+                for (int y = Math.Max(0, yWTop); y < Math.Min(bh, (int)MathF.Ceiling(baseY)); y++)
+                {
+                    float cov = y == yWTop ? 1 - (wTop - yWTop) : 1;
+                    bool crest = y <= yWTop + (int)MathF.Ceiling(1.1f * s);
+                    if (crest) Blend(buf + (long)y * bw + px, (0.64f + 0.24f * shimmer) * cov, 0.78f, 0.94f, 1.0f);
+                    else Blend(buf + (long)y * bw + px, 0.42f * cov, 0.30f, 0.62f, 0.95f);
+                }
+            }
+
+            if (h < 0.3f * s) continue;
+
+            float top = baseY - h;
+            // shadow: 1.5 logical px below the edge
+            float shEnd = baseY + 1.5f * s;
+            for (int y = Math.Max(0, (int)MathF.Floor(baseY)); y < Math.Min(bh, (int)MathF.Ceiling(shEnd)); y++)
+            {
+                float cov = MathF.Min(1, shEnd - y);
+                Blend(buf + (long)y * bw + px, 0.9f * cov, 0.70f, 0.78f, 0.92f);
+            }
+            // body
+            int yTop = (int)MathF.Floor(top);
+            for (int y = Math.Max(0, yTop); y < Math.Min(bh, (int)MathF.Ceiling(baseY)); y++)
+            {
+                float cov = y == yTop ? 1 - (top - yTop) : 1;   // anti-aliased top edge
+                Blend(buf + (long)y * bw + px, 0.97f * cov, 1, 1, 1);
+            }
+        }
+    }
+
+
+    // Soft round glow in any color (same profile as a flake)
+    public static void Glow(uint* buf, int bw, int bh, float cx, float cy, float radius, float alpha, float r, float g, float b)
+    {
+        if (alpha <= 0.003f || radius <= 0) return;
+        int x0 = Math.Max(0, (int)MathF.Floor(cx - radius)), x1 = Math.Min(bw - 1, (int)MathF.Ceiling(cx + radius));
+        int y0 = Math.Max(0, (int)MathF.Floor(cy - radius)), y1 = Math.Min(bh - 1, (int)MathF.Ceiling(cy + radius));
+        if (x0 > x1 || y0 > y1) return;
+        float inv = 1 / radius;
+        if (radius > 140 && clipCount == 0)
+        {
+            IntPtr bufPtr = (IntPtr)buf;
+            System.Threading.Tasks.Parallel.For(y0, y1 + 1, y =>
+            {
+                uint* bptr = (uint*)bufPtr;
+                float dy = (y + 0.5f - cy) * inv;
+                float dy2 = dy * dy;
+                if (dy2 >= 1f) return;
+                float maxDx = MathF.Sqrt(1f - dy2) * radius;
+                int rx0 = Math.Max(x0, (int)MathF.Floor(cx - maxDx));
+                int rx1 = Math.Min(x1, (int)MathF.Ceiling(cx + maxDx));
+                uint* row = bptr + (long)y * bw;
+                for (int x = rx0; x <= rx1; x++)
+                {
+                    float dx = (x + 0.5f - cx) * inv;
+                    float d2 = dx * dx + dy2;
+                    if (d2 >= 1f) continue;
+                    float d = MathF.Sqrt(d2);
+                    float fa = (d < 0.45f ? 1f - 0.4f * (d / 0.45f) : 0.6f * (1f - (d - 0.45f) / 0.55f)) * alpha;
+                    if (fa <= 0.003f) continue;
+                    if (fa > 1f) fa = 1f;
+                    uint dst = row[x];
+                    float invA = 1f - fa;
+                    uint da = dst >> 24, dr = (dst >> 16) & 255, dg = (dst >> 8) & 255, db = dst & 255;
+                    uint oa = Math.Min(255u, (uint)(fa * 255f + da * invA));
+                    uint or_ = Math.Min(255u, (uint)(r * fa * 255f + dr * invA));
+                    uint og = Math.Min(255u, (uint)(g * fa * 255f + dg * invA));
+                    uint ob = Math.Min(255u, (uint)(b * fa * 255f + db * invA));
+                    row[x] = (oa << 24) | (or_ << 16) | (og << 8) | ob;
+                }
+            });
+            return;
+        }
+        for (int y = y0; y <= y1; y++)
+        {
+            float dy = (y + 0.5f - cy) * inv;
+            float dy2 = dy * dy;
+            if (dy2 >= 1f) continue;
+            float maxDx = MathF.Sqrt(1f - dy2) * radius;
+            int rx0 = Math.Max(x0, (int)MathF.Floor(cx - maxDx));
+            int rx1 = Math.Min(x1, (int)MathF.Ceiling(cx + maxDx));
+            uint* row = buf + (long)y * bw;
+            for (int x = rx0; x <= rx1; x++)
+            {
+                float dx = (x + 0.5f - cx) * inv;
+                float d2 = dx * dx + dy2;
+                if (d2 >= 1) continue;
+                float d = MathF.Sqrt(d2);
+                float a = d < 0.45f ? 1 - 0.4f * (d / 0.45f) : 0.6f * (1 - (d - 0.45f) / 0.55f);
+                Blend(row + x, a * alpha, r, g, b);
+            }
+        }
+    }
+
+    public static void Circle(uint* buf, int bw, int bh, float cx, float cy, float rad, float r, float g, float b, float alpha = 1)
+    {
+        if (alpha <= 0.003f || rad <= 0) return;
+        int ix0 = Math.Max(0, (int)MathF.Floor(cx - rad) - 1), ix1 = Math.Min(bw - 1, (int)MathF.Ceiling(cx + rad) + 1);
+        int iy0 = Math.Max(0, (int)MathF.Floor(cy - rad) - 1), iy1 = Math.Min(bh - 1, (int)MathF.Ceiling(cy + rad) + 1);
+        float outer2 = (rad + 0.6f) * (rad + 0.6f);
+        float inner2 = rad > 1.2f ? (rad - 0.6f) * (rad - 0.6f) : 0f;
+        for (int y = iy0; y <= iy1; y++)
+        {
+            float dy = y + 0.5f - cy, dy2 = dy * dy;
+            uint* row = buf + (long)y * bw;
+            for (int x = ix0; x <= ix1; x++)
+            {
+                float dx = x + 0.5f - cx, d2 = dx * dx + dy2;
+                if (d2 >= outer2) continue;
+                float cov = d2 <= inner2 ? 1f : Math.Clamp(0.5f - (MathF.Sqrt(d2) - rad), 0, 1);
+                if (cov > 0) Blend(row + x, cov * alpha, r, g, b);
+            }
+        }
+    }
+
+    // A thick line with round ends (allocation-free fast path)
+    public static void Line(uint* buf, int bw, int bh, float ax, float ay, float bx, float by, float width,
+                            float r, float g, float b, float alpha = 1)
+    {
+        if (alpha <= 0.003f) return;
+        float hw = width * 0.5f, vx = bx - ax, vy = by - ay, invLen2 = 1f / MathF.Max(1e-4f, vx * vx + vy * vy);
+        float pad = hw + 1f;
+        int ix0 = Math.Max(0, (int)MathF.Floor(MathF.Min(ax, bx) - pad));
+        int ix1 = Math.Min(bw - 1, (int)MathF.Ceiling(MathF.Max(ax, bx) + pad));
+        int iy0 = Math.Max(0, (int)MathF.Floor(MathF.Min(ay, by) - pad));
+        int iy1 = Math.Min(bh - 1, (int)MathF.Ceiling(MathF.Max(ay, by) + pad));
+        float outer2 = (hw + 0.6f) * (hw + 0.6f);
+        for (int y = iy0; y <= iy1; y++)
+        {
+            float py = y + 0.5f;
+            uint* row = buf + (long)y * bw;
+            for (int x = ix0; x <= ix1; x++)
+            {
+                float px = x + 0.5f;
+                float tt = Math.Clamp(((px - ax) * vx + (py - ay) * vy) * invLen2, 0, 1);
+                float qx = px - ax - vx * tt, qy = py - ay - vy * tt;
+                float d2 = qx * qx + qy * qy;
+                if (d2 >= outer2) continue;
+                float cov = Math.Clamp(0.5f - (MathF.Sqrt(d2) - hw), 0, 1);
+                if (cov > 0) Blend(row + x, cov * alpha, r, g, b);
+            }
+        }
+    }
+
+    // A rounded rectangle centered on (cx, cy), turned by angle (radians, clockwise on screen) around (ox, oy)
+    public static void RoundRect(uint* buf, int bw, int bh, float cx, float cy, float hw, float hh, float radius,
+                                 float angle, float ox, float oy, float r, float g, float b, float alpha = 1)
+    {
+        if (alpha <= 0.003f) return;
+        float cs = MathF.Cos(angle), sn = MathF.Sin(angle);
+        float rcx = ox + (cx - ox) * cs - (cy - oy) * sn, rcy = oy + (cx - ox) * sn + (cy - oy) * cs;
+        float ext = MathF.Sqrt(hw * hw + hh * hh) + 1f;
+        int ix0 = Math.Max(0, (int)MathF.Floor(rcx - ext)), ix1 = Math.Min(bw - 1, (int)MathF.Ceiling(rcx + ext));
+        int iy0 = Math.Max(0, (int)MathF.Floor(rcy - ext)), iy1 = Math.Min(bh - 1, (int)MathF.Ceiling(rcy + ext));
+        float rx = hw - radius, ry = hh - radius;
+        for (int y = iy0; y <= iy1; y++)
+        {
+            float py = y + 0.5f - rcy;
+            uint* row = buf + (long)y * bw;
+            for (int x = ix0; x <= ix1; x++)
+            {
+                float px = x + 0.5f - rcx;
+                float lx = px * cs + py * sn, ly = -px * sn + py * cs;
+                float qx = MathF.Abs(lx) - rx, qy = MathF.Abs(ly) - ry;
+                float ox2 = MathF.Max(qx, 0), oy2 = MathF.Max(qy, 0);
+                float sdf = MathF.Sqrt(ox2 * ox2 + oy2 * oy2) + MathF.Min(MathF.Max(qx, qy), 0) - radius;
+                float cov = Math.Clamp(0.5f - sdf, 0, 1);
+                if (cov > 0) Blend(row + x, cov * alpha, r, g, b);
+            }
+        }
+    }
+
+    // A filled triangle (signed distance to its edges, allocation-free)
+    static void Triangle(uint* buf, int bw, int bh, float ax, float ay, float bx, float by, float cx, float cy,
+                         float r, float g, float b, float alpha = 1)
+    {
+        if ((bx - ax) * (cy - ay) - (by - ay) * (cx - ax) < 0) { (bx, cx) = (cx, bx); (by, cy) = (cy, by); }
+        float e1x = bx - ax, e1y = by - ay, inv1 = 1f / MathF.Max(1e-4f, MathF.Sqrt(e1x * e1x + e1y * e1y));
+        float e2x = cx - bx, e2y = cy - by, inv2 = 1f / MathF.Max(1e-4f, MathF.Sqrt(e2x * e2x + e2y * e2y));
+        float e3x = ax - cx, e3y = ay - cy, inv3 = 1f / MathF.Max(1e-4f, MathF.Sqrt(e3x * e3x + e3y * e3y));
+        int ix0 = Math.Max(0, (int)MathF.Floor(MathF.Min(ax, MathF.Min(bx, cx))) - 1);
+        int ix1 = Math.Min(bw - 1, (int)MathF.Ceiling(MathF.Max(ax, MathF.Max(bx, cx))) + 1);
+        int iy0 = Math.Max(0, (int)MathF.Floor(MathF.Min(ay, MathF.Min(by, cy))) - 1);
+        int iy1 = Math.Min(bh - 1, (int)MathF.Ceiling(MathF.Max(ay, MathF.Max(by, cy))) + 1);
+        for (int y = iy0; y <= iy1; y++)
+        {
+            float py = y + 0.5f;
+            uint* row = buf + (long)y * bw;
+            for (int x = ix0; x <= ix1; x++)
+            {
+                float px = x + 0.5f;
+                float d1 = ((px - ax) * e1y - (py - ay) * e1x) * inv1;
+                float d2 = ((px - bx) * e2y - (py - by) * e2x) * inv2;
+                float d3 = ((px - cx) * e3y - (py - cy) * e3x) * inv3;
+                float cov = Math.Clamp(0.5f - MathF.Max(d1, MathF.Max(d2, d3)), 0, 1);
+                if (cov > 0) Blend(row + x, cov * alpha, r, g, b);
+            }
+        }
+    }
+
+    // A snowball: white with a soft blue-grey shade toward the lower right, a highlight top-left,
+    // and little specks that turn as it rolls
+    public static void Ball(uint* buf, int bw, int bh, Snowball ball, float s)
+    {
+        float cx = ball.X * s, cy = ball.Y * s, R = ball.R * s;
+        float hx = cx - 0.12f * R * 2, hy = cy - 0.14f * R * 2;     // highlight, up and to the left
+        int x0 = Math.Max(0, (int)MathF.Floor(cx - R) - 1), x1 = Math.Min(bw - 1, (int)MathF.Ceiling(cx + R) + 1);
+        int y0 = Math.Max(0, (int)MathF.Floor(cy - R) - 1), y1 = Math.Min(bh - 1, (int)MathF.Ceiling(cy + R) + 1);
+        for (int y = y0; y <= y1; y++)
+        {
+            uint* row = buf + (long)y * bw;
+            for (int x = x0; x <= x1; x++)
+            {
+                float px = x + 0.5f, py = y + 0.5f;
+                float d = MathF.Sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy));
+                float cov = Math.Clamp(R - d + 0.5f, 0, 1);
+                if (cov <= 0) continue;
+                float u = MathF.Sqrt((px - hx) * (px - hx) + (py - hy) * (py - hy)) / (R * 1.1f);
+                float rr, gg, bb;
+                if (u < 0.55f) { float k = u / 0.55f; rr = 1 - 0.06f * k; gg = 1 - 0.04f * k; bb = 1; }
+                else { float k = Math.Clamp((u - 0.55f) / 0.45f, 0, 1); rr = 0.94f - 0.26f * k; gg = 0.96f - 0.21f * k; bb = 1 - 0.12f * k; }
+                Blend(row + x, cov, rr, gg, bb);
+            }
+        }
+        foreach (var sp in ball.Specks)
+        {
+            float a = sp.Ang + ball.Rot;
+            float sx = cx + MathF.Cos(a) * sp.Dist * R, sy = cy + MathF.Sin(a) * sp.Dist * R;
+            Circle(buf, bw, bh, sx, sy, MathF.Max(0.6f, sp.Size * R), 0.66f, 0.73f, 0.87f, sp.Alpha);
+        }
+        if (ball.Decor == 1) Head(buf, bw, bh, cx, cy, R, s);
+        else if (ball.Decor == 2) Body(buf, bw, bh, cx, cy, R, s);
+    }
+
+    // Snowman head: coal eyes, carrot nose, smile, red scarf
+    static void Head(uint* buf, int bw, int bh, float cx, float cy, float R, float s)
+    {
+        for (int sx = -1; sx <= 1; sx += 2)
+            Circle(buf, bw, bh, cx + sx * R * 0.3f, cy - R * 0.22f, MathF.Max(s, R * 0.09f), 0.08f, 0.08f, 0.08f);
+        Triangle(buf, bw, bh, cx + R * 0.02f, cy - R * 0.06f, cx + R * 0.75f, cy + R * 0.04f, cx + R * 0.02f, cy + R * 0.12f,
+                 0.96f, 0.52f, 0.13f);
+        for (int k = 0; k < 5; k++)
+        {
+            float a = MathF.PI * (1.2f + 0.15f * k);
+            Circle(buf, bw, bh, cx + MathF.Cos(a) * R * 0.42f, cy - MathF.Sin(a) * R * 0.42f + R * 0.05f,
+                   MathF.Max(0.7f * s, R * 0.05f), 0.1f, 0.1f, 0.1f);
+        }
+        RoundRect(buf, bw, bh, cx, cy + R * 0.83f, R * 0.85f, R * 0.15f, R * 0.12f, 0, cx, cy, 0.82f, 0.16f, 0.18f);
+        RoundRect(buf, bw, bh, cx + R * 0.44f, cy + R * 1.2f, R * 0.14f, R * 0.35f, R * 0.08f, 0.15f, cx, cy, 0.82f, 0.16f, 0.18f);
+    }
+
+    // Snowman body: three buttons and two stick arms
+    static void Body(uint* buf, int bw, int bh, float cx, float cy, float B, float s)
+    {
+        for (int k = 0; k < 3; k++)
+            Circle(buf, bw, bh, cx, cy - B * (0.35f - 0.33f * k), MathF.Max(0.8f * s, B * 0.07f), 0.08f, 0.08f, 0.08f);
+        float lw = MathF.Max(1.2f * s, B * 0.09f);
+        for (int sx = -1; sx <= 1; sx += 2)
+        {
+            Line(buf, bw, bh, cx + sx * B * 0.85f, cy - B * 0.15f, cx + sx * B * 1.75f, cy - B * 0.65f, lw, 0.42f, 0.28f, 0.16f);
+            Line(buf, bw, bh, cx + sx * B * 1.4f, cy - B * 0.45f, cx + sx * B * 1.55f, cy - B * 0.85f, lw, 0.42f, 0.28f, 0.16f);
+        }
+    }
+
+    // A string of fairy lights: a thin dark wire with colorful twinkling bulbs hanging from it
+    public static void Lights(uint* buf, int bw, int bh, LightString ls, float t, float s)
+    {
+        for (int i = 1; i < ls.Wire.Count; i++)
+        {
+            var a = ls.Wire[i - 1]; var b = ls.Wire[i];
+            if (a.hidden || b.hidden) continue;
+            Line(buf, bw, bh, a.x * s, a.y * s, b.x * s, b.y * s, 1.2f * s, 0.12f, 0.12f, 0.12f, 0.85f);
+        }
+        for (int i = 0; i < ls.Bulbs.Count; i++)
+        {
+            var b = ls.Bulbs[i];
+            if (b.Hidden) continue;
+            float reveal = ls.Reveal(i, t);
+            if (reveal <= 0) continue;
+            float k = 0.75f + 0.25f * MathF.Sin(t * b.Speed + b.Phase);
+            var (r, g, bl) = LightString.Colors[b.Color];
+            Glow(buf, bw, bh, b.X * s, b.Y * s, Cfg.BulbGlow / 2 * s, 0.8f * k * reveal, r, g, bl);
+            // keep the center colorful: only 20% toward white
+            Glow(buf, bw, bh, b.X * s, b.Y * s, Cfg.BulbCore / 2 * s * 1.3f, (0.85f + 0.15f * k) * reveal,
+                 r + (1 - r) * 0.2f, g + (1 - g) * 0.2f, bl + (1 - bl) * 0.2f);
+        }
+    }
+
+    static readonly List<Snowball> drawOrder = new();
+
+    static void HsvToRgb(float h, out float r, out float g, out float b)
+    {
+        h = (h % 1f + 1f) % 1f * 6f;
+        int i = (int)h;
+        float f = h - i;
+        (r, g, b) = i switch
+        {
+            0 => (1f, f, 0f),
+            1 => (1f - f, 1f, 0f),
+            2 => (0f, 1f, f),
+            3 => (0f, 1f - f, 1f),
+            4 => (f, 0f, 1f),
+            _ => (1f, 0f, 1f - f),
+        };
+    }
+
+    static void FillDim(uint* buf, int bw, int bh, float alpha, float cr = 0.02f, float cg = 0.02f, float cb = 0.05f)
+    {
+        uint a = (uint)Math.Clamp(alpha * 255f, 0, 255);
+        uint r = (uint)(cr * a), g = (uint)(cg * a), b = (uint)(cb * a);
+        uint packed = (a << 24) | (r << 16) | (g << 8) | b;
+        new Span<uint>(buf, bw * bh).Fill(packed);
+    }
+
+    static void DrawFlashlight(uint* buf, int bw, int bh, float mx, float my, float rad, float baseAlpha)
+    {
+        uint baseA = (uint)Math.Clamp(baseAlpha * 255f, 0, 255);
+        uint dark = baseA << 24;
+        new Span<uint>(buf, bw * bh).Fill(dark);
+        int x0 = Math.Max(0, (int)MathF.Floor(mx - rad)), x1 = Math.Min(bw - 1, (int)MathF.Ceiling(mx + rad));
+        int y0 = Math.Max(0, (int)MathF.Floor(my - rad)), y1 = Math.Min(bh - 1, (int)MathF.Ceiling(my + rad));
+        float inv = 1f / MathF.Max(1f, rad);
+        for (int y = y0; y <= y1; y++)
+        {
+            float dy = (y + 0.5f - my) * inv;
+            uint* row = buf + (long)y * bw;
+            for (int x = x0; x <= x1; x++)
+            {
+                float dx = (x + 0.5f - mx) * inv;
+                float d = MathF.Sqrt(dx * dx + dy * dy);
+                if (d >= 1f) continue;
+                float u = d < 0.35f ? 0f : (d - 0.35f) / 0.65f;
+                float a = baseAlpha * u * u * (3 - 2 * u);
+                uint pa = (uint)(a * 255f);
+                row[x] = pa << 24;
+            }
+        }
+    }
+
+    static void PlotBorderPx(uint* buf, int bw, int px, int py, List<Win> order, int idx, float t, bool rainbow, float s)
+    {
+        float lx = (px + 0.5f) / s, ly = (py + 0.5f) / s;
+        for (int j = 0; j < idx; j++) if (order[j].Contains(lx, ly)) return;
+        float cr, cg, cb;
+        if (rainbow) HsvToRgb((lx + ly) * 0.0022f - t * 0.35f, out cr, out cg, out cb);
+        else { cr = 0.48f; cg = 0.42f; cb = 0.98f; }
+        Blend(buf + (long)py * bw + px, 0.78f, cr, cg, cb);
+    }
+
+    static void DrawWindowBorders(uint* buf, int bw, int bh, SnowWorld w, float s)
+    {
+        if (w.WinLook == WindowLook.None || w.WinLook == WindowLook.Flashlight) return;
+        bool rainbow = w.WinLook == WindowLook.Rainbow;
+        int limit = Math.Min(w.Order.Count, 8);
+        float thick = 3.2f * s;
+        for (int idx = 0; idx < limit; idx++)
+        {
+            var r = w.Order[idx];
+            int x0 = Math.Max(0, (int)MathF.Floor(r.L * s - thick));
+            int x1 = Math.Min(bw - 1, (int)MathF.Ceiling(r.R * s + thick));
+            int y0 = Math.Max(0, (int)MathF.Floor(r.T * s - thick));
+            int y1 = Math.Min(bh - 1, (int)MathF.Ceiling(r.B * s + thick));
+            int lIn = (int)MathF.Floor(r.L * s), rIn = (int)MathF.Ceiling(r.R * s);
+            int tIn = (int)MathF.Floor(r.T * s), bIn = (int)MathF.Ceiling(r.B * s);
+
+            for (int py = y0; py <= tIn; py++) for (int px = x0; px <= x1; px++) PlotBorderPx(buf, bw, px, py, w.Order, idx, w.Time, rainbow, s);
+            for (int py = bIn; py <= y1; py++) for (int px = x0; px <= x1; px++) PlotBorderPx(buf, bw, px, py, w.Order, idx, w.Time, rainbow, s);
+            for (int py = tIn + 1; py < bIn; py++)
+            {
+                for (int px = x0; px <= lIn; px++) PlotBorderPx(buf, bw, px, py, w.Order, idx, w.Time, rainbow, s);
+                for (int px = rIn; px <= x1; px++) PlotBorderPx(buf, bw, px, py, w.Order, idx, w.Time, rainbow, s);
+            }
+        }
+    }
+
+    static void DrawRipple(uint* buf, int bw, int bh, SplashRipple rp, float s)
+    {
+        float u = Math.Clamp(rp.Age / rp.MaxAge, 0, 1);
+        float rx = (2.5f + (rp.MaxR - 2.5f) * (1f - (1f - u) * (1f - u))) * s;
+        float ry = MathF.Max(1.2f * s, rx * 0.34f);
+        float cx = rp.X * s, cy = rp.Y * s;
+        float alpha = (1f - u) * 0.85f;
+        int x0 = Math.Max(0, (int)MathF.Floor(cx - rx - 1)), x1 = Math.Min(bw - 1, (int)MathF.Ceiling(cx + rx + 1));
+        int y0 = Math.Max(0, (int)MathF.Floor(cy - ry - 1)), y1 = Math.Min(bh - 1, (int)MathF.Ceiling(cy + ry + 1));
+        float invX = 1f / MathF.Max(1f, rx), invY = 1f / MathF.Max(1f, ry);
+        for (int py = y0; py <= y1; py++)
+        {
+            float dy = (py + 0.5f - cy) * invY;
+            uint* row = buf + (long)py * bw;
+            for (int px = x0; px <= x1; px++)
+            {
+                float dx = (px + 0.5f - cx) * invX;
+                float d = MathF.Sqrt(dx * dx + dy * dy);
+                float cov = Math.Clamp(1.3f - MathF.Abs(d - 1f) * MathF.Min(rx, ry), 0, 1);
+                if (cov > 0) Blend(row + px, cov * alpha, rp.R, rp.G, rp.B);
+            }
+        }
+    }
+
+    static void DrawParticle(uint* buf, int bw, int bh, Flake f, float t, float s)
+    {
+        float x = f.X * s, y = f.Y * s;
+        if (f.IsSplash)
+        {
+            if (f.Spin > 0.5f)
+            {
+                float tx = x - f.Vx * 0.022f * s, ty = y - f.Vy * 0.022f * s;
+                Line(buf, bw, bh, x, y, tx, ty, f.Size * 1.1f * s, f.R, f.G, f.B, f.Alpha * 0.75f);
+            }
+            Circle(buf, bw, bh, x, y, f.Size * s, f.R, f.G, f.B, f.Alpha);
+            return;
+        }
+        if (f.Clump || f.Kind == SceneKind.Snow)
+        {
+            Disc(buf, bw, bh, x, y, f.Size * 1.1f * s, f.Alpha);
+            return;
+        }
+        switch (f.Kind)
+        {
+            case SceneKind.Rain:
+            case SceneKind.Storm:
+            {
+                float len = f.Size * s;
+                float dx = f.Vx / MathF.Max(1f, f.Vy) * len;
+                Line(buf, bw, bh, x, y, x - dx, y - len, 1.2f * s, f.R, f.G, f.B, f.Alpha * 0.55f);
+                Line(buf, bw, bh, x, y, x - dx * 0.32f, y - len * 0.32f, 1.45f * s, 0.92f, 0.97f, 1.0f, f.Alpha);
+                break;
+            }
+            case SceneKind.Wind:
+                Line(buf, bw, bh, x, y, x - f.Size * s, y - f.Size * 0.08f * s, 1.4f * s, f.R, f.G, f.B, f.Alpha);
+                break;
+            case SceneKind.Stars:
+                if (f.Vx != 0)
+                {
+                    Line(buf, bw, bh, x, y, x - f.Vx * 0.065f * s, y - f.Vy * 0.065f * s, 2.0f * s, 1f, 0.98f, 0.88f, f.Alpha * 0.75f);
+                    Glow(buf, bw, bh, x, y, 5.2f * s, f.Alpha, 1f, 0.98f, 0.85f);
+                }
+                else
+                {
+                    float tw = 0.40f + 0.60f * (0.5f + 0.5f * MathF.Sin(t * f.SwayFreq + f.Phase));
+                    float rr = f.Size * s;
+                    Glow(buf, bw, bh, x, y, rr * 2.0f, f.Alpha * tw * 0.55f, 0.88f, 0.92f, 1f);
+                    Line(buf, bw, bh, x - rr, y, x + rr, y, 1.0f * s, 1f, 1f, 1f, f.Alpha * tw);
+                    Line(buf, bw, bh, x, y - rr, x, y + rr, 1.0f * s, 1f, 1f, 1f, f.Alpha * tw);
+                }
+                break;
+            case SceneKind.Leaves:
+            {
+                float sz = f.Size * s;
+                float flutter = 0.42f + 0.58f * MathF.Abs(MathF.Cos(f.Angle * 0.75f + f.Phase));
+                RoundRect(buf, bw, bh, x, y, sz * 0.92f, sz * 0.44f * flutter, sz * 0.40f * flutter, f.Angle, x, y, f.R, f.G, f.B, f.Alpha);
+                float vx = MathF.Cos(f.Angle) * sz * 0.85f, vy = MathF.Sin(f.Angle) * sz * 0.85f;
+                Line(buf, bw, bh, x - vx, y - vy, x + vx, y + vy, 0.9f * s, f.R * 0.55f, f.G * 0.50f, f.B * 0.45f, f.Alpha * 0.75f);
+                break;
+            }
+            case SceneKind.Blossoms:
+            {
+                float flutter = 0.72f + 0.28f * MathF.Abs(MathF.Cos(f.Phase + t * 2.2f));
+                float r5 = f.Size * 0.50f * flutter * s, dist = f.Size * 0.55f * s;
+                for (int k = 0; k < 5; k++)
+                {
+                    float a = f.Angle + k * 1.256637f;
+                    Circle(buf, bw, bh, x + MathF.Cos(a) * dist, y + MathF.Sin(a) * dist, r5, f.R, f.G, f.B, f.Alpha);
+                }
+                Circle(buf, bw, bh, x, y, MathF.Max(1.0f, f.Size * 0.24f * s), 1.0f, 0.86f, 0.36f, f.Alpha);
+                break;
+            }
+            case SceneKind.Bubbles:
+            {
+                float wobble = 1.0f + 0.04f * MathF.Sin(t * 4.5f + f.Phase);
+                float rad = f.Size * wobble * s;
+                int x0 = Math.Max(0, (int)MathF.Floor(x - rad - 1)), x1 = Math.Min(bw - 1, (int)MathF.Ceiling(x + rad + 1));
+                int y0 = Math.Max(0, (int)MathF.Floor(y - rad - 1)), y1 = Math.Min(bh - 1, (int)MathF.Ceiling(y + rad + 1));
+                float rOut2 = (rad + 1.5f * s) * (rad + 1.5f * s);
+                for (int py = y0; py <= y1; py++)
+                {
+                    float dy = py + 0.5f - y, dy2 = dy * dy;
+                    uint* row = buf + (long)py * bw;
+                    for (int px = x0; px <= x1; px++)
+                    {
+                        float dx = px + 0.5f - x, d2 = dx * dx + dy2;
+                        if (d2 >= rOut2) continue;
+                        float d = MathF.Sqrt(d2);
+                        float rim = Math.Clamp(1.6f * s - MathF.Abs(d - rad), 0, 1);
+                        if (rim > 0)
+                        {
+                            float irid = 0.5f + 0.5f * (dx + dy) / MathF.Max(1f, rad);
+                            float cr = Math.Clamp(f.R * (1f - 0.35f * irid) + 0.35f * irid, 0, 1);
+                            float cg = Math.Clamp(f.G * (0.85f + 0.15f * irid), 0, 1);
+                            float cb = Math.Clamp(f.B * (1f - 0.25f * (1f - irid)), 0, 1);
+                            Blend(row + px, rim * f.Alpha * 0.94f, cr, cg, cb);
+                        }
+                        else if (d < rad) Blend(row + px, f.Alpha * 0.07f, f.R, f.G, f.B);
+                    }
+                }
+                Circle(buf, bw, bh, x - rad * 0.36f, y - rad * 0.36f, MathF.Max(1.2f, rad * 0.17f), 1f, 1f, 1f, f.Alpha * 0.88f);
+                Circle(buf, bw, bh, x - rad * 0.15f, y - rad * 0.52f, MathF.Max(0.8f, rad * 0.09f), 1f, 1f, 1f, f.Alpha * 0.72f);
+                break;
+            }
+            case SceneKind.Fireflies:
+            {
+                float pulse = 0.35f + 0.65f * (0.5f + 0.5f * MathF.Sin(t * f.SwayFreq + f.Phase));
+                Glow(buf, bw, bh, x, y, f.Size * 2.8f * s, f.Alpha * pulse * 0.65f, f.R, f.G, f.B);
+                Circle(buf, bw, bh, x, y, f.Size * 0.55f * s, 1f, 1f, 0.82f, f.Alpha * pulse);
+                break;
+            }
+            default: // Sun motes
+                Glow(buf, bw, bh, x, y, f.Size * 1.6f * s, f.Alpha * 0.75f, f.R, f.G, f.B);
+                break;
+        }
+    }
+
+    public static void World(uint* buf, int bw, int bh, SnowWorld w, float s)
+    {
+        if (w.WinLook == WindowLook.Flashlight)
+            DrawFlashlight(buf, bw, bh, w.MouseX * s, w.MouseY * s, 145f * s, w.DimmerOn ? MathF.Max(0.65f, w.DimmerStrength + 0.25f) : 0.62f);
+        else if (w.DimmerOn)
+            FillDim(buf, bw, bh, w.DimmerStrength);
+        else
+            new Span<uint>(buf, bw * bh).Clear();
+
+        var eff = w.EffectiveScene;
+        if (eff == SceneKind.Sun)
+        {
+            float sx = bw * 0.90f;
+            float rayPulse = 0.85f + 0.15f * MathF.Sin(w.Time * 0.8f);
+            Line(buf, bw, bh, sx, 0, sx - 280f * s, 260f * s, 44f * s, 1.0f, 0.90f, 0.55f, 0.055f * rayPulse);
+            Line(buf, bw, bh, sx, 0, sx - 170f * s, 310f * s, 32f * s, 1.0f, 0.92f, 0.62f, 0.065f * rayPulse);
+            Line(buf, bw, bh, sx, 0, sx - 55f * s, 290f * s, 26f * s, 1.0f, 0.92f, 0.62f, 0.050f * rayPulse);
+            Glow(buf, bw, bh, sx, 0, 175f * s, 0.30f, 1.0f, 0.86f, 0.42f);
+            Glow(buf, bw, bh, sx, 0, 80f * s, 0.42f, 1.0f, 0.94f, 0.68f);
+        }
+        if (w.StormFlash > 0.01f)
+        {
+            float lx = bw * w.StormBoltX;
+            Glow(buf, bw, bh, lx, bh * 0.06f, bw * 0.95f, w.StormFlash * 0.38f, 0.82f, 0.90f, 1.0f);
+            Glow(buf, bw, bh, lx, bh * 0.12f, 280f * s, w.StormFlash * 0.42f, 0.88f, 0.94f, 1.0f);
+            if (w.StormFlash > 0.38f)
+            {
+                float a = MathF.Min(1f, (w.StormFlash - 0.38f) * 1.7f);
+                int seed = w.StormBoltSeed * 7919;
+                float cx = lx, cy = 0f;
+                for (int seg = 0; seg < 6; seg++)
+                {
+                    float h0 = MathF.Sin((seed + seg * 37) * 12.9898f) * 43758.5453f;
+                    float jx = (h0 - MathF.Floor(h0) - 0.5f) * 115f * s;
+                    float ny = cy + (58f + (seg % 2) * 18f) * s;
+                    float nx = Math.Clamp(cx + jx, 20f * s, bw - 20f * s);
+                    float th = (3.2f - seg * 0.35f) * s;
+                    Line(buf, bw, bh, cx, cy, nx, ny, th * 2.8f, 0.68f, 0.82f, 1.0f, a * 0.30f);
+                    Line(buf, bw, bh, cx, cy, nx, ny, th, 0.94f, 0.98f, 1.0f, a);
+                    if (seg is 1 or 2 or 3)
+                    {
+                        float dir = (seg % 2 == 0) ? 1f : -1f;
+                        float bx1 = nx + dir * (48f + seg * 12f) * s, by1 = ny + 68f * s;
+                        float bx2 = bx1 + dir * 38f * s, by2 = by1 + 64f * s;
+                        Line(buf, bw, bh, nx, ny, bx1, by1, th * 1.6f, 0.72f, 0.86f, 1.0f, a * 0.25f);
+                        Line(buf, bw, bh, nx, ny, bx1, by1, th * 0.58f, 0.90f, 0.96f, 1.0f, a * 0.75f);
+                        Line(buf, bw, bh, bx1, by1, bx2, by2, th * 0.38f, 0.88f, 0.94f, 1.0f, a * 0.50f);
+                    }
+                    cx = nx; cy = ny;
+                }
+            }
+        }
+
+        DrawWindowBorders(buf, bw, bh, w, s);
+
+        foreach (var f in w.Flakes) if (!f.Clump && !f.IsSplash && f.Layer < 2) DrawParticle(buf, bw, bh, f, w.Time, s);
+        foreach (var p in w.Piles.Values) Pile(buf, bw, bh, p, w.Time, s);
+        Pile(buf, bw, bh, w.Ground, w.Time, s);
+        foreach (var rp in w.Ripples) DrawRipple(buf, bw, bh, rp, s);
+        foreach (var ls in w.Lights.Values) Lights(buf, bw, bh, ls, w.Time, s);
+        // Lower balls first, so a snowman's head sits in front of its body; a dragged ball goes on top
+        drawOrder.Clear();
+        foreach (var b in w.Balls) if (!b.Hidden) drawOrder.Add(b);
+        drawOrder.Sort((a, b) => a.Dragging != b.Dragging ? (a.Dragging ? 1 : -1) : b.Y.CompareTo(a.Y));
+        foreach (var b in drawOrder) Ball(buf, bw, bh, b, s);
+        foreach (var f in w.Flakes) if (f.Clump || f.IsSplash || f.Layer == 2) DrawParticle(buf, bw, bh, f, w.Time, s);
+        if (w.CraneOn) Crane(buf, bw, bh, w, s);
+    }
+
+    static void DrawTire(uint* buf, int bw, int bh, float wx, float wy, float rad, float rimRad,
+                         float phase, int d, float rr, float rg, float rb, float s)
+    {
+        Circle(buf, bw, bh, wx, wy, rad, 0.13f, 0.14f, 0.17f);
+        Circle(buf, bw, bh, wx, wy, rimRad, rr, rg, rb);
+        for (int k = 0; k < 2; k++)
+        {
+            float a = phase * d + k * MathF.PI;
+            Circle(buf, bw, bh, wx + MathF.Cos(a) * rimRad * 0.52f, wy + MathF.Sin(a) * rimRad * 0.52f,
+                   MathF.Max(0.8f, rimRad * 0.28f), 0.18f, 0.20f, 0.24f);
+        }
+    }
+
+    static void DrawSnowWave(uint* buf, int bw, int bh, float pbx, float pBotY, float bladeSnow, int d, float s)
+    {
+        if (bladeSnow <= 0.2f) return;
+        float amt = MathF.Min(1f, bladeSnow / 32f);
+        float r1 = (3.4f + 5.4f * amt) * s, r2 = (2.6f + 3.8f * amt) * s;
+        Circle(buf, bw, bh, pbx + d * (2.5f * s + r1 * 0.45f), pBotY - r1 * 0.65f, r1, 0.96f, 0.98f, 1.0f);
+        Circle(buf, bw, bh, pbx + d * (4.0f * s + r1 * 0.95f), pBotY - r2 * 0.55f, r2, 0.92f, 0.95f, 1.0f);
+    }
+
+    static void DrawPlowBlade(uint* buf, int bw, int bh, float pbx, float pTopY, float pBotY, int d, float r, float g, float b, float s)
+    {
+        float pMidX = pbx + d * 1.6f * s, pMidY = (pTopY + pBotY) * 0.5f;
+        Line(buf, bw, bh, pbx - d * 0.8f * s, pTopY, pMidX, pMidY, 3.8f * s, r, g, b);
+        Line(buf, bw, bh, pMidX, pMidY, pbx + d * 2.2f * s, pBotY, 3.8f * s, r, g, b);
+        Line(buf, bw, bh, pbx + d * 0.6f * s, pBotY - 1.2f * s, pbx + d * 2.8f * s, pBotY + 0.3f * s, 2.2f * s, 0.32f, 0.36f, 0.42f);
+    }
+
+    static void DrawBeacon(uint* buf, int bw, int bh, float bx, float by, float t, float r, float g, float b, float s)
+    {
+        float pulse = 0.5f + 0.5f * MathF.Sin(t * 7.5f);
+        Glow(buf, bw, bh, bx, by, (6.0f + 3.5f * pulse) * s, 0.42f + 0.45f * pulse, r, g, b);
+        Circle(buf, bw, bh, bx, by, 1.9f * s, r, MathF.Min(1f, g + 0.2f * pulse), b);
+    }
+
+    // Snow-clearing vehicles: Bulldozer, Sports Car, 4x4 Snow Truck, Farm Tractor, or Monster Truck
+    public static void Crane(uint* buf, int bw, int bh, SnowWorld w, float s)
+    {
+        var c = w.Crane;
+        if (c.SurfaceId == -1 && c.State == CraneState.Patrol) return;
+
+        clipBuf = buf; clipBw = bw; clipScale = s; clipWins = w.Order;
+        clipCount = c.State == CraneState.Dragging || c.State == CraneState.Falling
+            ? 0
+            : (c.SurfaceOrderIndex > 0 ? c.SurfaceOrderIndex : (c.SurfaceId == -2 && !w.GroundIsTaskbar ? w.Order.Count : 0));
+
+        float cx = c.X * s, cy = c.Y * s;
+        int d = c.Dir;
+        float bladeOffY = (1f - c.BladeDrop) * 4.2f * s;
+
+        switch (c.Kind)
+        {
+            case VehicleKind.SportsCar:
+            {
+                // Headlight beam
+                Glow(buf, bw, bh, cx + d * 21f * s, cy - 7.5f * s, 10.5f * s, 0.40f, 0.90f, 0.96f, 1.0f);
+                // Rear spoiler wing
+                Line(buf, bw, bh, cx - d * 15f * s, cy - 10.5f * s, cx - d * 19.5f * s, cy - 14.5f * s, 2.0f * s, 0.16f, 0.18f, 0.22f);
+                Line(buf, bw, bh, cx - d * 22.5f * s, cy - 14.8f * s, cx - d * 16.5f * s, cy - 14.2f * s, 2.4f * s, 0.90f, 0.14f, 0.18f);
+                // Sleek red body + white racing stripe
+                RoundRect(buf, bw, bh, cx - d * 1f * s, cy - 7.2f * s, 18.5f * s, 3.8f * s, 2.8f * s, 0, cx, cy, 0.90f, 0.14f, 0.18f);
+                RoundRect(buf, bw, bh, cx - d * 1f * s, cy - 6.8f * s, 16.0f * s, 0.9f * s, 0.5f * s, 0, cx, cy, 0.96f, 0.97f, 1.0f);
+                // Aerodynamic cabin + sloped windshield
+                RoundRect(buf, bw, bh, cx - d * 3.5f * s, cy - 12.2f * s, 9.2f * s, 3.2f * s, 2.6f * s, 0, cx, cy, 0.86f, 0.12f, 0.16f);
+                RoundRect(buf, bw, bh, cx - d * 2.2f * s, cy - 12.2f * s, 6.4f * s, 2.0f * s, 1.5f * s, 0, cx, cy, 0.14f, 0.24f, 0.38f);
+                // LED headlight
+                Circle(buf, bw, bh, cx + d * 17.5f * s, cy - 7.4f * s, 1.5f * s, 0.94f, 0.98f, 1.0f);
+                // Front snow-splitter plow lip + snow wave
+                float pbx = cx + d * 20.5f * s, pTop = cy - 9.5f * s - bladeOffY, pBot = cy - 1.0f * s - bladeOffY;
+                Line(buf, bw, bh, cx + d * 13f * s, cy - 4.5f * s, pbx, pBot - 2f * s, 2.2f * s, 0.24f, 0.26f, 0.30f);
+                DrawSnowWave(buf, bw, bh, pbx, pBot, c.BladeSnow, d, s);
+                DrawPlowBlade(buf, bw, bh, pbx, pTop, pBot, d, 0.92f, 0.16f, 0.20f, s);
+                // Sporty alloy wheels
+                DrawTire(buf, bw, bh, cx - d * 11.5f * s, cy - 4.4f * s, 4.4f * s, 2.5f * s, c.WheelPhase, d, 0.78f, 0.82f, 0.88f, s);
+                DrawTire(buf, bw, bh, cx + d * 10.5f * s, cy - 4.4f * s, 4.4f * s, 2.5f * s, c.WheelPhase, d, 0.78f, 0.82f, 0.88f, s);
+                break;
+            }
+            case VehicleKind.PickupTruck:
+            {
+                Glow(buf, bw, bh, cx + d * 19f * s, cy - 11f * s, 9.5f * s, 0.36f, 1.0f, 0.95f, 0.72f);
+                // Truck bed + blue chassis
+                RoundRect(buf, bw, bh, cx - d * 1.5f * s, cy - 10.6f * s, 17.0f * s, 4.4f * s, 2.0f * s, 0, cx, cy, 0.15f, 0.44f, 0.86f);
+                RoundRect(buf, bw, bh, cx - d * 11.2f * s, cy - 13.8f * s, 6.2f * s, 1.5f * s, 0.8f * s, 0, cx, cy, 0.12f, 0.36f, 0.72f);
+                // Cab + glass
+                RoundRect(buf, bw, bh, cx + d * 0.2f * s, cy - 17.8f * s, 7.2f * s, 4.6f * s, 2.0f * s, 0, cx, cy, 0.15f, 0.44f, 0.86f);
+                RoundRect(buf, bw, bh, cx + d * 2.2f * s, cy - 18.2f * s, 4.2f * s, 2.8f * s, 1.0f * s, 0, cx, cy, 0.16f, 0.28f, 0.42f);
+                Circle(buf, bw, bh, cx + d * 15.2f * s, cy - 11.0f * s, 1.5f * s, 1.0f, 0.95f, 0.72f);
+                DrawBeacon(buf, bw, bh, cx - d * 1.0f * s, cy - 23.8f * s, w.Time, 1.0f, 0.62f, 0.08f, s);
+                // Front plow + snow wave
+                float pbx = cx + d * 20.5f * s, pTop = cy - 14.5f * s - bladeOffY, pBot = cy - 1.2f * s - bladeOffY;
+                Line(buf, bw, bh, cx + d * 11f * s, cy - 7.5f * s, pbx - d * 1f * s, pBot - 3.5f * s, 2.8f * s, 0.26f, 0.29f, 0.34f);
+                DrawSnowWave(buf, bw, bh, pbx, pBot, c.BladeSnow, d, s);
+                DrawPlowBlade(buf, bw, bh, pbx, pTop, pBot, d, 0.96f, 0.56f, 0.08f, s);
+                // Chunky 4x4 tires
+                DrawTire(buf, bw, bh, cx - d * 11.2f * s, cy - 5.2f * s, 5.2f * s, 2.6f * s, c.WheelPhase, d, 0.65f, 0.70f, 0.76f, s);
+                DrawTire(buf, bw, bh, cx + d * 10.2f * s, cy - 5.2f * s, 5.2f * s, 2.6f * s, c.WheelPhase, d, 0.65f, 0.70f, 0.76f, s);
+                break;
+            }
+            case VehicleKind.Tractor:
+            {
+                Glow(buf, bw, bh, cx + d * 17f * s, cy - 13f * s, 9.0f * s, 0.34f, 1.0f, 0.94f, 0.68f);
+                // Green hood & chassis
+                RoundRect(buf, bw, bh, cx + d * 2.5f * s, cy - 12.8f * s, 12.0f * s, 4.4f * s, 2.0f * s, 0, cx, cy, 0.16f, 0.66f, 0.22f);
+                RoundRect(buf, bw, bh, cx + d * 5.0f * s, cy - 13.0f * s, 8.5f * s, 1.0f * s, 0.5f * s, 0, cx, cy, 0.96f, 0.80f, 0.12f);
+                // Tall exhaust chimney
+                Line(buf, bw, bh, cx + d * 9.5f * s, cy - 17f * s, cx + d * 9.5f * s, cy - 24.5f * s, 2.0f * s, 0.20f, 0.22f, 0.26f);
+                // Cab + beacon
+                RoundRect(buf, bw, bh, cx - d * 5.8f * s, cy - 20.5f * s, 6.2f * s, 6.2f * s, 2.0f * s, 0, cx, cy, 0.16f, 0.66f, 0.22f);
+                RoundRect(buf, bw, bh, cx - d * 4.5f * s, cy - 21.0f * s, 3.8f * s, 3.8f * s, 1.0f * s, 0, cx, cy, 0.16f, 0.28f, 0.42f);
+                Circle(buf, bw, bh, cx + d * 14.5f * s, cy - 13.0f * s, 1.5f * s, 1.0f, 0.95f, 0.72f);
+                DrawBeacon(buf, bw, bh, cx - d * 5.8f * s, cy - 28.0f * s, w.Time, 1.0f, 0.65f, 0.08f, s);
+                // Front plow
+                float pbx = cx + d * 20.0f * s, pTop = cy - 14.0f * s - bladeOffY, pBot = cy - 1.2f * s - bladeOffY;
+                Line(buf, bw, bh, cx + d * 8f * s, cy - 8f * s, pbx - d * 1f * s, pBot - 3f * s, 2.6f * s, 0.28f, 0.30f, 0.36f);
+                DrawSnowWave(buf, bw, bh, pbx, pBot, c.BladeSnow, d, s);
+                DrawPlowBlade(buf, bw, bh, pbx, pTop, pBot, d, 0.96f, 0.78f, 0.10f, s);
+                // Giant rear tractor tire + smaller front tire
+                DrawTire(buf, bw, bh, cx - d * 8.2f * s, cy - 7.4f * s, 7.4f * s, 3.8f * s, c.WheelPhase * 0.7f, d, 0.96f, 0.80f, 0.12f, s);
+                DrawTire(buf, bw, bh, cx + d * 10.5f * s, cy - 4.2f * s, 4.2f * s, 2.1f * s, c.WheelPhase * 1.2f, d, 0.96f, 0.80f, 0.12f, s);
+                break;
+            }
+            case VehicleKind.MonsterTruck:
+            {
+                Glow(buf, bw, bh, cx + d * 18f * s, cy - 15.5f * s, 10.0f * s, 0.38f, 1.0f, 0.94f, 0.72f);
+                // Lifted suspension struts
+                Line(buf, bw, bh, cx - d * 9.5f * s, cy - 7.0f * s, cx - d * 5.5f * s, cy - 14.0f * s, 2.2f * s, 0.96f, 0.50f, 0.08f);
+                Line(buf, bw, bh, cx + d * 9.5f * s, cy - 7.0f * s, cx + d * 5.5f * s, cy - 14.0f * s, 2.2f * s, 0.96f, 0.50f, 0.08f);
+                // Raised purple body + orange trim
+                RoundRect(buf, bw, bh, cx - d * 0.5f * s, cy - 15.8f * s, 15.5f * s, 4.4f * s, 2.2f * s, 0, cx, cy, 0.54f, 0.20f, 0.82f);
+                RoundRect(buf, bw, bh, cx - d * 0.5f * s, cy - 15.4f * s, 13.5f * s, 1.0f * s, 0.5f * s, 0, cx, cy, 0.98f, 0.52f, 0.08f);
+                RoundRect(buf, bw, bh, cx - d * 1.5f * s, cy - 22.0f * s, 7.2f * s, 4.0f * s, 2.0f * s, 0, cx, cy, 0.54f, 0.20f, 0.82f);
+                RoundRect(buf, bw, bh, cx + d * 0.6f * s, cy - 22.2f * s, 4.0f * s, 2.4f * s, 1.0f * s, 0, cx, cy, 0.16f, 0.26f, 0.40f);
+                Circle(buf, bw, bh, cx + d * 14.8f * s, cy - 15.8f * s, 1.6f * s, 1.0f, 0.95f, 0.72f);
+                DrawBeacon(buf, bw, bh, cx - d * 1.5f * s, cy - 27.5f * s, w.Time, 1.0f, 0.52f, 0.08f, s);
+                // Front snow ram + snow wave
+                float pbx = cx + d * 20.5f * s, pTop = cy - 15.0f * s - bladeOffY, pBot = cy - 1.2f * s - bladeOffY;
+                Line(buf, bw, bh, cx + d * 10f * s, cy - 12f * s, pbx - d * 1f * s, pBot - 4f * s, 2.8f * s, 0.30f, 0.34f, 0.40f);
+                DrawSnowWave(buf, bw, bh, pbx, pBot, c.BladeSnow, d, s);
+                DrawPlowBlade(buf, bw, bh, pbx, pTop, pBot, d, 0.98f, 0.50f, 0.08f, s);
+                // Giant monster tires
+                DrawTire(buf, bw, bh, cx - d * 10.2f * s, cy - 7.0f * s, 7.0f * s, 3.4f * s, c.WheelPhase * 0.8f, d, 0.98f, 0.50f, 0.08f, s);
+                DrawTire(buf, bw, bh, cx + d * 10.2f * s, cy - 7.0f * s, 7.0f * s, 3.4f * s, c.WheelPhase * 0.8f, d, 0.98f, 0.50f, 0.08f, s);
+                break;
+            }
+            default: // VehicleKind.Bulldozer
+            {
+                Glow(buf, bw, bh, cx + d * 17f * s, cy - 13f * s, 9.5f * s, 0.35f, 1.0f, 0.94f, 0.68f);
+                float tx = cx - d * 2.5f * s;
+                RoundRect(buf, bw, bh, tx, cy - 4.8f * s, 16.5f * s, 4.7f * s, 4.5f * s, 0, tx, cy, 0.13f, 0.14f, 0.17f);
+                RoundRect(buf, bw, bh, tx, cy - 4.8f * s, 13.4f * s, 2.5f * s, 2.2f * s, 0, tx, cy, 0.27f, 0.29f, 0.34f);
+                for (int i = 0; i < 4; i++)
+                {
+                    float wx = tx + (-10.2f + i * 6.8f) * s, wy = cy - 4.8f * s;
+                    Circle(buf, bw, bh, wx, wy, 2.1f * s, 0.48f, 0.51f, 0.56f);
+                    float ang = c.WheelPhase * d + i * 0.9f;
+                    Circle(buf, bw, bh, wx + MathF.Cos(ang) * 0.9f * s, wy + MathF.Sin(ang) * 0.9f * s,
+                           0.8f * s, 0.16f, 0.18f, 0.21f);
+                }
+                RoundRect(buf, bw, bh, cx + d * 1.0f * s, cy - 12.6f * s, 13.0f * s, 4.8f * s, 2.2f * s, 0, cx, cy, 0.96f, 0.72f, 0.06f);
+                RoundRect(buf, bw, bh, cx - d * 11.2f * s, cy - 12.8f * s, 2.5f * s, 3.8f * s, 1.0f * s, 0, cx, cy, 0.84f, 0.52f, 0.05f);
+                Line(buf, bw, bh, cx + d * 8.2f * s, cy - 17f * s, cx + d * 8.2f * s, cy - 22.5f * s, 2.0f * s, 0.24f, 0.26f, 0.30f);
+                Circle(buf, bw, bh, cx + d * 13.6f * s, cy - 13.0f * s, 1.6f * s, 1.0f, 0.95f, 0.72f);
+                RoundRect(buf, bw, bh, cx - d * 4.2f * s, cy - 20.6f * s, 7.6f * s, 6.2f * s, 2.4f * s, 0, cx, cy, 0.96f, 0.74f, 0.08f);
+                RoundRect(buf, bw, bh, cx - d * 2.2f * s, cy - 21.3f * s, 4.0f * s, 3.3f * s, 1.2f * s, 0, cx, cy, 0.16f, 0.28f, 0.42f);
+                Line(buf, bw, bh, cx - d * 4.0f * s, cy - 23.2f * s, cx - d * 0.6f * s, cy - 19.6f * s, 1.0f * s, 0.72f, 0.86f, 0.98f, 0.55f);
+                DrawBeacon(buf, bw, bh, cx - d * 4.5f * s, cy - 28.0f * s, w.Time, 1.0f, 0.62f, 0.08f, s);
+                float pbx = cx + d * 20.5f * s, pTop = cy - 15.5f * s - bladeOffY, pBot = cy - 1.2f * s - bladeOffY;
+                Line(buf, bw, bh, cx - d * 2f * s, cy - 6.5f * s, pbx - d * 1.5f * s, pBot - 3.5f * s, 3.2f * s, 0.26f, 0.29f, 0.34f);
+                Line(buf, bw, bh, cx + d * 8f * s, cy - 12.2f * s, pbx - d * 1.0f * s, pTop + 3.5f * s, 2.0f * s, 0.68f, 0.72f, 0.78f);
+                DrawSnowWave(buf, bw, bh, pbx, pBot, c.BladeSnow, d, s);
+                DrawPlowBlade(buf, bw, bh, pbx, pTop, pBot, d, 0.95f, 0.58f, 0.06f, s);
+                break;
+            }
+        }
+
+        clipCount = 0;
+    }
+
+    // 32×32 tray icon: white six-armed snowflake on a blue circle (straight alpha, as icons expect)
+    public static void TrayIcon(uint* buf, int n)
+    {
+        float c = n / 2f;
+        for (int y = 0; y < n; y++)
+            for (int x = 0; x < n; x++)
+            {
+                float px = x + 0.5f - c, py = y + 0.5f - c;
+                float r = MathF.Sqrt(px * px + py * py);
+                float bgA = Math.Clamp(c - 0.5f - r, 0, 1);
+                float dist = 99;
+                for (int k = 0; k < 6; k++)
+                {
+                    float ang = k * MathF.PI / 3, ex = MathF.Cos(ang), ey = MathF.Sin(ang);
+                    float tt = Math.Clamp(px * ex + py * ey, 0, c * 0.72f);
+                    float qx = px - ex * tt, qy = py - ey * tt;
+                    dist = MathF.Min(dist, MathF.Sqrt(qx * qx + qy * qy));
+                }
+                float flake = Math.Clamp(1.7f - dist, 0, 1) * bgA;
+                float rr = 0.25f + 0.75f * flake, gg = 0.47f + 0.53f * flake, bb = 0.85f + 0.15f * flake;
+                uint a = (uint)(bgA * 255);
+                buf[y * n + x] = (a << 24) | ((uint)(rr * 255) << 16) | ((uint)(gg * 255) << 8) | (uint)(bb * 255);
+            }
+    }
+}
+
+// MARK: - Win32 plumbing
+
+static unsafe class Program
+{
+    // --- constants
+    const uint WS_POPUP = 0x80000000;
+    const uint WS_EX_LAYERED = 0x80000, WS_EX_TRANSPARENT = 0x20, WS_EX_TOPMOST = 0x8,
+               WS_EX_TOOLWINDOW = 0x80, WS_EX_NOACTIVATE = 0x08000000;
+    const int GWL_EXSTYLE = -20, GWL_STYLE = -16;
+    const uint WS_CAPTION = 0x00C00000, GW_OWNER = 4;
+    const uint WM_DESTROY = 0x2, WM_TIMER = 0x113, WM_DISPLAYCHANGE = 0x7E, WM_NULL = 0, WM_QUIT = 0x12,
+               WM_APP = 0x8000, WM_LBUTTONDOWN = 0x201, WM_LBUTTONUP = 0x202, WM_RBUTTONUP = 0x205,
+               WM_MOUSEACTIVATE = 0x21, WM_SETCURSOR = 0x20, WM_CAPTURECHANGED = 0x215;
+    const uint PM_REMOVE = 1, QS_ALLINPUT = 0x04FF;
+    const uint CREATE_WAITABLE_TIMER_HIGH_RESOLUTION = 0x00000002, TIMER_ALL_ACCESS = 0x001F0003;
+    const int MA_NOACTIVATE = 3, VK_LBUTTON = 1, IDC_ARROW = 32512, IDC_HAND = 32649;
+    const uint MB_OK = 0, MB_ICONINFORMATION = 0x40, MB_SETFOREGROUND = 0x10000, MB_TOPMOST = 0x40000;
+    const int TIMER_FRAME = 1, TIMER_GUIDE = 2;
+    const uint WM_TRAY = WM_APP + 1;
+    const int SW_HIDE = 0, SW_SHOWNOACTIVATE = 4;
+    const uint ULW_ALPHA = 2;
+    const int DWMWA_EXTENDED_FRAME_BOUNDS = 9, DWMWA_CLOAKED = 14;
+    const uint NIM_ADD = 0, NIM_DELETE = 2, NIF_MESSAGE = 1, NIF_ICON = 2, NIF_TIP = 4;
+    const uint MF_STRING = 0, MF_CHECKED = 8, MF_POPUP = 0x10, MF_SEPARATOR = 0x800;
+    const uint TPM_RIGHTBUTTON = 0x2, TPM_RETURNCMD = 0x100;
+    const uint WM_ACTIVATE = 0x6, WM_PAINT = 0xF, WM_MOUSEMOVE = 0x200, WM_MOUSELEAVE = 0x2A3, WM_KEYDOWN = 0x100;
+    const int VK_ESCAPE = 0x1B, SPI_GETWORKAREA = 0x30, SRCCOPY = 0x00CC0020;
+    const uint SPI_SETDESKWALLPAPER = 0x0014, SPI_GETDESKWALLPAPER = 0x0073, SPIF_UPDATEINIFILE = 0x01, SPIF_SENDCHANGE = 0x02;
+    const int DT_CENTER = 1, DT_VCENTER = 4, DT_SINGLELINE = 0x20, DT_LEFT = 0;
+
+    // --- structs
+    [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] struct SIZE { public int cx, cy; }
+    [StructLayout(LayoutKind.Sequential, Pack = 1)] struct BLENDFUNCTION { public byte BlendOp, BlendFlags, SourceConstantAlpha, AlphaFormat; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct BITMAPINFOHEADER
+    {
+        public uint biSize; public int biWidth, biHeight; public ushort biPlanes, biBitCount;
+        public uint biCompression, biSizeImage; public int biXPelsPerMeter, biYPelsPerMeter; public uint biClrUsed, biClrImportant;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct BITMAPINFO { public BITMAPINFOHEADER bmiHeader; public uint bmiColors; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct WNDCLASSEXW
+    {
+        public uint cbSize, style; public IntPtr lpfnWndProc; public int cbClsExtra, cbWndExtra;
+        public IntPtr hInstance, hIcon, hCursor, hbrBackground; public string lpszMenuName, lpszClassName; public IntPtr hIconSm;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam, lParam; public uint time; public POINT pt; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct NOTIFYICONDATAW
+    {
+        public uint cbSize; public IntPtr hWnd; public uint uID, uFlags, uCallbackMessage; public IntPtr hIcon;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string szTip;
+        public uint dwState, dwStateMask;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string szInfo;
+        public uint uVersion;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string szInfoTitle;
+        public uint dwInfoFlags; public Guid guidItem; public IntPtr hBalloonIcon;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct ICONINFO { public int fIcon; public int xHotspot, yHotspot; public IntPtr hbmMask, hbmColor; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct PAINTSTRUCT { public IntPtr hdc; public int fErase; public RECT rcPaint; public int fRestore, fIncUpdate; public fixed byte rgbReserved[32]; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct TRACKMOUSEEVENT { public uint cbSize, dwFlags; public IntPtr hwndTrack; public uint dwHoverTime; }
+
+    delegate IntPtr WndProcFn(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    // --- imports
+    [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SetProcessDpiAwarenessContext(IntPtr value);
+    [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern ushort RegisterClassExW(ref WNDCLASSEXW wc);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr CreateWindowExW(uint exStyle, string cls, string name, uint style, int x, int y, int w, int h,
+                                         IntPtr parent, IntPtr menu, IntPtr inst, IntPtr param);
+    [DllImport("user32.dll")] static extern IntPtr DefWindowProcW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] static extern int GetMessageW(out MSG msg, IntPtr hWnd, uint min, uint max);
+    [DllImport("user32.dll")] static extern bool PeekMessageW(out MSG msg, IntPtr hWnd, uint min, uint max, uint removeMsg);
+    [DllImport("user32.dll")] static extern uint MsgWaitForMultipleObjectsEx(uint nCount, IntPtr[] pHandles, uint dwMilliseconds, uint dwWakeMask, uint dwFlags);
+    [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint uPeriod);
+    [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint uPeriod);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateWaitableTimerExW(IntPtr lpTimerAttributes, string lpTimerName, uint dwFlags, uint dwDesiredAccess);
+    [DllImport("kernel32.dll")] static extern bool SetWaitableTimer(IntPtr hTimer, ref long pDueTime, int lPeriod, IntPtr pfnCompletionRoutine, IntPtr lpArgToCompletionRoutine, bool fResume);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr hObject);
+    [DllImport("user32.dll")] static extern bool TranslateMessage(ref MSG msg);
+    [DllImport("user32.dll")] static extern IntPtr DispatchMessageW(ref MSG msg);
+    [DllImport("user32.dll")] static extern void PostQuitMessage(int code);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int cmd);
+    [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref POINT pptDst, ref SIZE psize, IntPtr hdcSrc,
+                                           ref POINT pptSrc, uint crKey, ref BLENDFUNCTION pblend, uint flags);
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern UIntPtr SetTimer(IntPtr hWnd, UIntPtr id, uint ms, IntPtr proc);
+    [DllImport("user32.dll")] static extern bool KillTimer(IntPtr hWnd, UIntPtr id);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hWnd, uint cmd);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern IntPtr GetWindowLongPtrW(IntPtr hWnd, int index);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr hWnd, StringBuilder sb, int max);
+    [DllImport("user32.dll")] static extern int GetWindowTextLengthW(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT rc);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string cls, string name);
+    [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+    [DllImport("user32.dll")] static extern IntPtr CreatePopupMenu();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool AppendMenuW(IntPtr menu, uint flags, UIntPtr id, string text);
+    [DllImport("user32.dll")] static extern int TrackPopupMenuEx(IntPtr menu, uint flags, int x, int y, IntPtr hwnd, IntPtr tpm);
+    [DllImport("user32.dll")] static extern bool DestroyMenu(IntPtr menu);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr hWnd, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT pt);
+    [DllImport("user32.dll")] static extern IntPtr CreateIconIndirect(ref ICONINFO info);
+    [DllImport("user32.dll")] static extern IntPtr LoadCursorW(IntPtr inst, IntPtr name);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO bmi, uint usage, out IntPtr bits, IntPtr section, uint offset);
+    [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateBitmap(int w, int h, uint planes, uint bpp, IntPtr bits);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out RECT value, int size);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int value, int size);
+    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+    [DllImport("user32.dll")] static extern IntPtr BeginPaint(IntPtr hwnd, out PAINTSTRUCT lpPaint);
+    [DllImport("user32.dll")] static extern bool EndPaint(IntPtr hwnd, ref PAINTSTRUCT lpPaint);
+    [DllImport("user32.dll")] static extern bool InvalidateRect(IntPtr hwnd, IntPtr rect, bool erase);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] static extern bool SystemParametersInfoW(uint action, uint param, out RECT rc, uint winIni);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SystemParametersInfoW(uint action, uint param, StringBuilder pvParam, uint winIni);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SystemParametersInfoW(uint action, uint param, string pvParam, uint winIni);
+    [DllImport("user32.dll")] static extern bool TrackMouseEvent(ref TRACKMOUSEEVENT tme);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int DrawTextW(IntPtr hdc, string text, int len, ref RECT rc, uint format);
+    [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr hdcDest, int x, int y, int cx, int cy, IntPtr hdcSrc, int x1, int y1, int rop);
+    [DllImport("gdi32.dll")] static extern bool GdiFlush();
+    [DllImport("gdi32.dll")] static extern int SetBkMode(IntPtr hdc, int mode);
+    [DllImport("gdi32.dll")] static extern uint SetTextColor(IntPtr hdc, uint color);
+    [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr CreateFontW(int h, int w, int esc, int ori, int weight, uint italic, uint ul, uint strike,
+                                     uint cs, uint op, uint cp, uint qual, uint pf, string face);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern bool Shell_NotifyIconW(uint msg, ref NOTIFYICONDATAW data);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandleW(string name);
+    [DllImport("user32.dll")] static extern IntPtr SetWindowLongPtrW(IntPtr hWnd, int index, IntPtr value);
+    [DllImport("user32.dll")] static extern IntPtr SetCapture(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool ReleaseCapture();
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll")] static extern IntPtr SetCursor(IntPtr cursor);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int MessageBoxW(IntPtr hWnd, string text, string caption, uint type);
+
+    // --- state
+    static WndProcFn wndProc;                 // kept alive so the GC doesn't collect the callback
+    static EnumWindowsProc enumProc;
+    static IntPtr overlay, tray, popup, screenDC, memDC, dib, bits, trayIcon;
+    static IntPtr popMemDC, popDib, popBits, fontNorm, fontSemi, fontSmall, fontHead;
+    static int bw, bh, popW, popH;
+    const float PopLogicalW = 346, PopLogicalH = 444;
+    static int activeTab = 0;   // 0=Scene, 1=Reactions, 2=Companion, 3=Focus
+    static string hoverId = "";
+    static bool popTracking;
+    static readonly List<(float x, float y, float w, float h, string id, Action act)> popHits = new();
+    static readonly List<(RECT rc, string text, uint color, IntPtr font, uint fmt)> popTexts = new();
+    static float scale = 1;                   // physical pixels per logical pixel (DPI / 96)
+    static SnowWorld world;
+    static readonly Stopwatch clock = Stopwatch.StartNew();
+    static double lastT;
+    static bool paused;
+    static bool highRefresh144;
+    static bool hiResTimerActive;
+    static IntPtr frameTimer;
+    static bool sceneWallpaperOn = true;
+    static SceneKind lastWallpaperScene = (SceneKind)(-1);
+    static string origWallpaper = "";
+    static bool wallpaperChangedByApp;
+    static readonly object wpLock = new();
+    static string queuedWallpaperPath;
+    static bool wpWorkerBusy;
+    static bool catching;                     // overlay currently takes mouse clicks (mouse over a snowball)
+    static bool dragging;
+    static IntPtr handCursor, arrowCursor;
+    static float mouseX, mouseY;              // logical pixels
+    static readonly Dictionary<string, string> settings = new();
+    static readonly string settingsPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "WinterIsComing", "settings.txt");
+    static readonly List<Win> found = new();
+    static readonly StringBuilder clsName = new(64);
+
+    [STAThread]
+    static void Main()
+    {
+        SetProcessDpiAwarenessContext((IntPtr)(-4));   // per-monitor DPI aware v2: real pixel coordinates
+        IntPtr inst = GetModuleHandleW(null);
+
+        wndProc = WndProc;
+        enumProc = EnumProc;
+        var wc = new WNDCLASSEXW
+        {
+            cbSize = (uint)Marshal.SizeOf<WNDCLASSEXW>(),
+            lpfnWndProc = Marshal.GetFunctionPointerForDelegate(wndProc),
+            hInstance = inst,
+            hCursor = LoadCursorW(IntPtr.Zero, (IntPtr)32512),
+            lpszClassName = "WinterIsComingWnd",
+        };
+        RegisterClassExW(ref wc);
+
+        bw = GetSystemMetrics(0);   // SM_CXSCREEN (primary monitor)
+        bh = GetSystemMetrics(1);   // SM_CYSCREEN
+        // Transparent, click-through, always on top, never takes focus, not in Alt+Tab
+        overlay = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                                  "WinterIsComingWnd", "WinterIsComing", WS_POPUP, 0, 0, bw, bh,
+                                  IntPtr.Zero, IntPtr.Zero, inst, IntPtr.Zero);
+        // A hidden window that owns the tray icon
+        tray = CreateWindowExW(WS_EX_TOOLWINDOW, "WinterIsComingWnd", "WinterIsComing tray", WS_POPUP, 0, 0, 0, 0,
+                               IntPtr.Zero, IntPtr.Zero, inst, IntPtr.Zero);
+
+        uint dpi = GetDpiForWindow(overlay);
+        scale = dpi > 0 ? dpi / 96f : 1;
+        popW = (int)MathF.Ceiling(PopLogicalW * scale);
+        popH = (int)MathF.Ceiling(PopLogicalH * scale);
+        popup = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, "WinterIsComingWnd", "WinterIsComing Menu",
+                                WS_POPUP, 0, 0, popW, popH, IntPtr.Zero, IntPtr.Zero, inst, IntPtr.Zero);
+        int cornerPref = 2;   // DWMWCP_ROUND (Windows 11 rounded corners)
+        DwmSetWindowAttribute(popup, 33, ref cornerPref, 4);
+
+        screenDC = GetDC(IntPtr.Zero);
+        handCursor = LoadCursorW(IntPtr.Zero, (IntPtr)IDC_HAND);
+        arrowCursor = LoadCursorW(IntPtr.Zero, (IntPtr)IDC_ARROW);
+        CreateSurface();
+        CreatePopupResources();
+        LoadSettings();
+        sceneWallpaperOn = SettingDefaultTrue("sceneWallpaper");
+        highRefresh144 = Setting("hz144");
+        UpdateTimerResolution();
+        InitWallpaperState();
+        int savedVeh = SettingInt("vehicle", 0);
+        int savedScene = SettingInt("scene", (int)SceneKind.Snow);
+        int savedLook = SettingInt("winLook", 0);
+        int savedTrail = SettingInt("trail", 2);
+        int savedDim = SettingInt("dimLevel", 1);
+        int savedAmt = SettingInt("amount", 260);
+        Cfg.TargetFlakes = savedAmt is 120 or 260 or 500 ? savedAmt : 260;
+        world = new SnowWorld(bw / scale, bh / scale)
+        {
+            LightsOn = Setting("fairyLights"),
+            CraneOn = SettingDefaultTrue("snowCrane"),
+            SnowballsOn = SettingDefaultTrue("snowballs"),
+            WindowShakeOn = SettingDefaultTrue("winShake"),
+            MouseTrailMode = Math.Clamp(savedTrail, 0, 3),
+            MouseSweepOn = SettingDefaultTrue("mouseSweep"),
+            DimmerOn = Setting("dimmer"),
+            DimmerStrength = savedDim == 0 ? 0.20f : (savedDim == 2 ? 0.55f : 0.35f),
+        };
+        if (Enum.IsDefined(typeof(VehicleKind), savedVeh)) world.Crane.Kind = (VehicleKind)savedVeh;
+        if (Enum.IsDefined(typeof(SceneKind), savedScene)) world.Scene = (SceneKind)savedScene;
+        if (Enum.IsDefined(typeof(WindowLook), savedLook)) world.WinLook = (WindowLook)savedLook;
+        SyncSceneWallpaper(force: true);
+
+        ShowWindow(overlay, SW_SHOWNOACTIVATE);
+        AddTrayIcon();
+        // Show the how-to-play tips once, the very first time the app opens
+        if (!Setting("seenGuide"))
+        {
+            SaveSetting("seenGuide", true);
+            SetTimer(overlay, (UIntPtr)TIMER_GUIDE, 1000, IntPtr.Zero);
+        }
+
+        frameTimer = CreateWaitableTimerExW(IntPtr.Zero, null, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        if (frameTimer == IntPtr.Zero) frameTimer = CreateWaitableTimerExW(IntPtr.Zero, null, 0, TIMER_ALL_ACCESS);
+        IntPtr[] waitHandles = frameTimer != IntPtr.Zero ? new[] { frameTimer } : null;
+        lastT = clock.Elapsed.TotalSeconds;
+        double nextTick = lastT;
+
+        while (true)
+        {
+            while (PeekMessageW(out var msg, IntPtr.Zero, 0, 0, PM_REMOVE))
+            {
+                if (msg.message == WM_QUIT) return;
+                TranslateMessage(ref msg);
+                DispatchMessageW(ref msg);
+            }
+            if (paused)
+            {
+                if (GetMessageW(out var msg, IntPtr.Zero, 0, 0) <= 0) return;
+                TranslateMessage(ref msg);
+                DispatchMessageW(ref msg);
+                lastT = clock.Elapsed.TotalSeconds;
+                nextTick = lastT;
+                continue;
+            }
+
+            double period = highRefresh144 ? (1.0 / 144.0) : (1.0 / 60.0);
+            double now = clock.Elapsed.TotalSeconds;
+            if (now >= nextTick)
+            {
+                nextTick += period;
+                if (nextTick < now - period * 2) nextTick = now + period;
+                Tick();
+                now = clock.Elapsed.TotalSeconds;
+            }
+
+            double remain = nextTick - now;
+            if (remain > 0.0005)
+            {
+                if (waitHandles != null)
+                {
+                    double sleepSec = Math.Max(0.0002, remain - (highRefresh144 ? 0.00035 : 0.001));
+                    long due = -(long)(sleepSec * 10_000_000.0);
+                    SetWaitableTimer(frameTimer, ref due, 0, IntPtr.Zero, IntPtr.Zero, false);
+                    MsgWaitForMultipleObjectsEx(1, waitHandles, (uint)Math.Max(1, (int)(sleepSec * 1000) + 2), QS_ALLINPUT, 0);
+                }
+                else
+                {
+                    uint ms = (uint)Math.Max(1, (int)(remain * 1000.0));
+                    MsgWaitForMultipleObjectsEx(0, null, ms, QS_ALLINPUT, 0);
+                }
+            }
+            else if (highRefresh144 && remain > 0)
+            {
+                System.Threading.Thread.SpinWait(64);
+            }
+        }
+    }
+
+    static void UpdateTimerResolution()
+    {
+        bool need = highRefresh144 && !paused;
+        if (need && !hiResTimerActive) { timeBeginPeriod(1); hiResTimerActive = true; }
+        else if (!need && hiResTimerActive) { timeEndPeriod(1); hiResTimerActive = false; }
+    }
+
+    static void CreateSurface()
+    {
+        if (memDC == IntPtr.Zero) memDC = CreateCompatibleDC(IntPtr.Zero);
+        if (dib != IntPtr.Zero) DeleteObject(dib);
+        var bmi = new BITMAPINFO
+        {
+            bmiHeader = new BITMAPINFOHEADER
+            {
+                biSize = (uint)Marshal.SizeOf<BITMAPINFOHEADER>(),
+                biWidth = bw, biHeight = -bh,   // negative = top-down rows
+                biPlanes = 1, biBitCount = 32, biCompression = 0,
+            }
+        };
+        dib = CreateDIBSection(memDC, ref bmi, 0, out bits, IntPtr.Zero, 0);
+        SelectObject(memDC, dib);
+    }
+
+    static IntPtr WndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
+    {
+        if (hWnd == popup)
+        {
+            switch (msg)
+            {
+                case WM_ACTIVATE:
+                    if ((wParam.ToInt64() & 0xFFFF) == 0) HidePopup();
+                    return IntPtr.Zero;
+                case WM_KEYDOWN:
+                    if ((int)wParam == VK_ESCAPE) HidePopup();
+                    return IntPtr.Zero;
+                case WM_MOUSEMOVE:
+                    if (!popTracking)
+                    {
+                        var tme = new TRACKMOUSEEVENT { cbSize = (uint)Marshal.SizeOf<TRACKMOUSEEVENT>(), dwFlags = 2, hwndTrack = popup };
+                        TrackMouseEvent(ref tme);
+                        popTracking = true;
+                    }
+                    OnPopupMouseMove((short)(lParam.ToInt64() & 0xFFFF), (short)((lParam.ToInt64() >> 16) & 0xFFFF));
+                    return IntPtr.Zero;
+                case WM_MOUSELEAVE:
+                    popTracking = false;
+                    if (hoverId != "") { hoverId = ""; InvalidateRect(popup, IntPtr.Zero, false); }
+                    return IntPtr.Zero;
+                case WM_SETCURSOR:
+                    SetCursor(hoverId != "" ? handCursor : arrowCursor);
+                    return (IntPtr)1;
+                case WM_LBUTTONDOWN:
+                    OnPopupClick((short)(lParam.ToInt64() & 0xFFFF), (short)((lParam.ToInt64() >> 16) & 0xFFFF));
+                    return IntPtr.Zero;
+                case WM_PAINT:
+                    PaintPopup();
+                    return IntPtr.Zero;
+            }
+            return DefWindowProcW(hWnd, msg, wParam, lParam);
+        }
+
+        switch (msg)
+        {
+            case WM_TIMER:
+                if (hWnd != overlay) return IntPtr.Zero;
+                if ((long)wParam == TIMER_GUIDE) { KillTimer(overlay, (UIntPtr)TIMER_GUIDE); ShowGuide(); }
+                else Tick();
+                return IntPtr.Zero;
+            case WM_MOUSEACTIVATE:
+                return (IntPtr)MA_NOACTIVATE;           // grabbing a snowball never steals focus from your apps
+            case WM_SETCURSOR:
+                if (hWnd == overlay) { SetCursor(handCursor); return (IntPtr)1; }
+                break;
+            case WM_LBUTTONDOWN:
+                if (hWnd == overlay)
+                {
+                    UpdateMouse();
+                    if (world.MouseDown(mouseX, mouseY)) { dragging = true; SetCapture(overlay); }
+                }
+                return IntPtr.Zero;
+            case WM_LBUTTONUP:
+                if (hWnd == overlay) EndDrag();
+                else break;
+                return IntPtr.Zero;
+            case WM_CAPTURECHANGED:
+                if (hWnd == overlay && dragging) EndDrag();
+                return IntPtr.Zero;
+            case WM_DISPLAYCHANGE:
+                if (hWnd == overlay)
+                {
+                    bw = GetSystemMetrics(0);
+                    bh = GetSystemMetrics(1);
+                    CreateSurface();
+                    world.Resize(bw / scale, bh / scale);
+                }
+                return IntPtr.Zero;
+            case WM_TRAY:
+                uint ev = (uint)(lParam.ToInt64() & 0xFFFF);
+                if (ev == WM_RBUTTONUP || ev == WM_LBUTTONUP) TogglePopup();
+                return IntPtr.Zero;
+        }
+        return DefWindowProcW(hWnd, msg, wParam, lParam);
+    }
+
+    static void Tick()
+    {
+        double now = clock.Elapsed.TotalSeconds;
+        float dt = (float)Math.Clamp(now - lastT, 1.0 / 360.0, 1.0 / 20.0);
+        lastT = now;
+        if (paused) return;
+
+        UpdateMouse();
+        // Safety net: if the button was released somewhere we didn't hear about, let go of the ball
+        if (dragging && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) EndDrag();
+        world.Update(dt, ReadWindows, ReadTaskbarTop, mouseX, mouseY);
+        SyncSceneWallpaper();
+        SetCatching(world.WantsMouse(mouseX, mouseY));
+        Render.World((uint*)bits, bw, bh, world, scale);
+
+        var dst = new POINT();
+        var src = new POINT();
+        var size = new SIZE { cx = bw, cy = bh };
+        var blend = new BLENDFUNCTION { BlendOp = 0, SourceConstantAlpha = 255, AlphaFormat = 1 };   // AC_SRC_ALPHA
+        UpdateLayeredWindow(overlay, screenDC, ref dst, ref size, memDC, ref src, 0, ref blend, ULW_ALPHA);
+    }
+
+    // MARK: Mouse
+
+    static void UpdateMouse()
+    {
+        GetCursorPos(out POINT pt);
+        mouseX = pt.X / scale;
+        mouseY = pt.Y / scale;
+    }
+
+    static void EndDrag()
+    {
+        if (!dragging) return;
+        dragging = false;
+        world.MouseUp();
+        ReleaseCapture();
+    }
+
+    /// The overlay is click-through (WS_EX_TRANSPARENT) except while the mouse is over a snowball,
+    /// so you can grab the ball without clicking whatever is underneath.
+    static void SetCatching(bool on)
+    {
+        if (on == catching) return;
+        catching = on;
+        long ex = GetWindowLongPtrW(overlay, GWL_EXSTYLE).ToInt64();
+        ex = on ? ex & ~(long)WS_EX_TRANSPARENT : ex | WS_EX_TRANSPARENT;
+        SetWindowLongPtrW(overlay, GWL_EXSTYLE, (IntPtr)ex);
+        if (!on) SetCursor(arrowCursor);
+    }
+
+    // MARK: Settings (a tiny key=value file in %APPDATA%\WinterIsComing)
+
+    static string ResolveWallpaperPath(SceneKind eff)
+    {
+        string file = eff switch
+        {
+            SceneKind.Snow => "snow.jpg",
+            SceneKind.Rain => "rain.jpg",
+            SceneKind.Storm => "storm.jpg",
+            SceneKind.Wind => "wind.jpg",
+            SceneKind.Sun => "sun.jpg",
+            SceneKind.Stars => "stars.jpg",
+            SceneKind.Leaves => "leaves.jpg",
+            SceneKind.Blossoms => "blossoms.jpg",
+            SceneKind.Bubbles => "bubbles.jpg",
+            SceneKind.Fireflies => "fireflies.jpg",
+            _ => null
+        };
+        if (file == null) return null;
+        string exeDir = Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
+        string p1 = Path.Combine(exeDir, "wallpapers", file);
+        if (File.Exists(p1)) return p1;
+        string p2 = Path.Combine(AppContext.BaseDirectory, "wallpapers", file);
+        if (File.Exists(p2)) return p2;
+        string p3 = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "WinterIsComing", "wallpapers", file);
+        string p4 = Path.Combine(Path.GetTempPath(), "WinterIsComing", "wallpapers", file);
+        try
+        {
+            using var res = typeof(Program).Assembly.GetManifestResourceStream("WinterIsComing.wallpapers." + file);
+            if (res != null)
+            {
+                foreach (var target in new[] { p3, p4 })
+                {
+                    try
+                    {
+                        if (!File.Exists(target) || new FileInfo(target).Length != res.Length)
+                        {
+                            Directory.CreateDirectory(Path.GetDirectoryName(target));
+                            res.Position = 0;
+                            using var fs = File.Create(target);
+                            res.CopyTo(fs);
+                        }
+                        return target;
+                    }
+                    catch { }
+                }
+            }
+        }
+        catch { }
+        return File.Exists(p3) ? p3 : (File.Exists(p4) ? p4 : null);
+    }
+
+    static void InitWallpaperState()
+    {
+        try
+        {
+            var sb = new StringBuilder(512);
+            SystemParametersInfoW(SPI_GETDESKWALLPAPER, (uint)sb.Capacity, sb, 0);
+            string cur = sb.ToString().Trim();
+            string exeDir = Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
+            string d1 = Path.Combine(exeDir, "wallpapers");
+            string d2 = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "WinterIsComing", "wallpapers");
+            string d3 = Path.Combine(Path.GetTempPath(), "WinterIsComing", "wallpapers");
+            bool isOurs = !string.IsNullOrEmpty(cur) &&
+                (cur.StartsWith(d1, StringComparison.OrdinalIgnoreCase) || cur.StartsWith(d2, StringComparison.OrdinalIgnoreCase) || cur.StartsWith(d3, StringComparison.OrdinalIgnoreCase));
+            if (!isOurs && !string.IsNullOrEmpty(cur))
+            {
+                origWallpaper = cur;
+                SaveSettingRaw("origWallpaper", cur);
+            }
+            else if (settings.TryGetValue("origWallpaper", out var saved))
+            {
+                origWallpaper = saved;
+            }
+        }
+        catch { }
+    }
+
+    static void QueueWallpaper(string path)
+    {
+        if (string.IsNullOrEmpty(path)) return;
+        lock (wpLock)
+        {
+            queuedWallpaperPath = path;
+            if (wpWorkerBusy) return;
+            wpWorkerBusy = true;
+        }
+        System.Threading.Tasks.Task.Run(() =>
+        {
+            while (true)
+            {
+                string next;
+                lock (wpLock)
+                {
+                    next = queuedWallpaperPath;
+                    queuedWallpaperPath = null;
+                    if (next == null) { wpWorkerBusy = false; return; }
+                }
+                try { SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, next, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE); }
+                catch { }
+            }
+        });
+    }
+
+    static void SyncSceneWallpaper(bool force = false)
+    {
+        var eff = world.EffectiveScene;
+        if (!force && eff == lastWallpaperScene) return;
+        lastWallpaperScene = eff;
+
+        if (!sceneWallpaperOn || eff == SceneKind.Off)
+        {
+            if (wallpaperChangedByApp && !string.IsNullOrEmpty(origWallpaper) && File.Exists(origWallpaper))
+            {
+                wallpaperChangedByApp = false;
+                QueueWallpaper(origWallpaper);
+            }
+            return;
+        }
+
+        string path = ResolveWallpaperPath(eff);
+        if (path != null)
+        {
+            wallpaperChangedByApp = true;
+            QueueWallpaper(path);
+        }
+    }
+
+    static void LoadSettings()
+    {
+        try
+        {
+            if (!File.Exists(settingsPath)) return;
+            foreach (var line in File.ReadAllLines(settingsPath))
+            {
+                int i = line.IndexOf('=');
+                if (i > 0) settings[line[..i].Trim()] = line[(i + 1)..].Trim();
+            }
+        }
+        catch { /* no settings yet, or unreadable: use the defaults */ }
+    }
+
+    static bool Setting(string key) => settings.TryGetValue(key, out var v) && v == "1";
+
+    static bool SettingDefaultTrue(string key) => !settings.TryGetValue(key, out var v) || v == "1";
+
+    static int SettingInt(string key, int fallback) =>
+        settings.TryGetValue(key, out var v) && int.TryParse(v, out int n) ? n : fallback;
+
+    static void SaveSetting(string key, bool value) => SaveSettingRaw(key, value ? "1" : "0");
+
+    static void SaveSettingRaw(string key, string value)
+    {
+        settings[key] = value;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(settingsPath));
+            var lines = new List<string>();
+            foreach (var kv in settings) lines.Add(kv.Key + "=" + kv.Value);
+            File.WriteAllLines(settingsPath, lines);
+        }
+        catch { /* not being able to remember a setting is not worth crashing over */ }
+    }
+
+    /// A small how-to-play note: the app has no window, so this is where people learn the tricks
+    static void ShowGuide()
+    {
+        const string text =
+            "It's snowing on your desktop! Here's what you can do:\n\n" +
+            "•  Roll a snowball: slide your mouse sideways over snow\n" +
+            "•  Push it: roll one snowball into another\n" +
+            "•  Carry it: hold the left mouse button on a snowball and drag\n" +
+            "•  Build a snowman: stack three snowballs\n" +
+            "•  Make snow fly: drag a window\n" +
+            "•  Snow vehicle: pushes snow off windows onto the taskbar; drag & drop it anywhere, or switch cars/toggle ON-OFF in the tray menu\n" +
+            "•  Hang fairy lights: tray icon → Fairy lights\n\n" +
+            "Find everything under the ❄ icon in the system tray (bottom right; click ^ if you don't see it).";
+        MessageBoxW(IntPtr.Zero, text, "Welcome to WinterIsComing ❄", MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST);
+    }
+
+    // MARK: Windows on screen
+
+    static List<Win> ReadWindows()
+    {
+        found.Clear();
+        EnumWindows(enumProc, IntPtr.Zero);       // top-level windows, front to back
+        return found;
+    }
+
+    static bool EnumProc(IntPtr h, IntPtr _)
+    {
+        if (h == overlay || h == tray || h == popup) return true;
+        if (!IsWindowVisible(h) || IsIconic(h)) return true;
+        long ex = GetWindowLongPtrW(h, GWL_EXSTYLE).ToInt64();
+        if ((ex & WS_EX_TOOLWINDOW) != 0) return true;                       // tool windows, popups
+        if ((ex & WS_EX_TRANSPARENT) != 0 && (ex & WS_EX_LAYERED) != 0) return true;  // other overlays
+        // Menus, right-click menus and other popups: no title bar, and owned by an app window, always on top
+        // or never activated. Real app windows (even frameless ones) are none of these.
+        long style = GetWindowLongPtrW(h, GWL_STYLE).ToInt64();
+        bool hasCaption = (style & WS_CAPTION) == WS_CAPTION;
+        bool owned = GetWindow(h, GW_OWNER) != IntPtr.Zero;
+        if (!hasCaption && (owned || (ex & WS_EX_TOPMOST) != 0 || (ex & WS_EX_NOACTIVATE) != 0)) return true;
+        if (DwmGetWindowAttribute(h, DWMWA_CLOAKED, out int cloaked, 4) == 0 && cloaked != 0) return true; // other desktops, hidden UWP
+        if (GetWindowTextLengthW(h) == 0) return true;
+        clsName.Clear();
+        GetClassNameW(h, clsName, clsName.Capacity);
+        string cls = clsName.ToString();
+        if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd") return true;
+
+        // The visible frame (GetWindowRect includes invisible resize borders on Windows 10/11)
+        if (DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, out RECT rc, Marshal.SizeOf<RECT>()) != 0)
+            GetWindowRect(h, out rc);
+        float l = rc.Left / scale, t = rc.Top / scale, r = rc.Right / scale, b = rc.Bottom / scale;
+        if (r - l < 80 || b - t < 40) return true;
+        found.Add(new Win(h.ToInt64(), l, t, r, b));
+        return true;
+    }
+
+    // Top edge of the taskbar when it sits at the bottom and is visible; otherwise null
+    static float? ReadTaskbarTop()
+    {
+        IntPtr tb = FindWindowW("Shell_TrayWnd", null);
+        if (tb == IntPtr.Zero || !IsWindowVisible(tb) || !GetWindowRect(tb, out RECT rc)) return null;
+        int w = rc.Right - rc.Left, h = rc.Bottom - rc.Top;
+        if (w <= h || rc.Top < bh / 2 || rc.Top >= bh - 4) return null;   // not at the bottom, or auto-hidden
+        return rc.Top / scale;
+    }
+
+    // MARK: Tray icon and menu
+
+    static void AddTrayIcon()
+    {
+        const int n = 32;
+        var bmi = new BITMAPINFO
+        {
+            bmiHeader = new BITMAPINFOHEADER
+            {
+                biSize = (uint)Marshal.SizeOf<BITMAPINFOHEADER>(),
+                biWidth = n, biHeight = -n, biPlanes = 1, biBitCount = 32,
+            }
+        };
+        IntPtr color = CreateDIBSection(IntPtr.Zero, ref bmi, 0, out IntPtr px, IntPtr.Zero, 0);
+        Render.TrayIcon((uint*)px, n);
+        IntPtr mask = CreateBitmap(n, n, 1, 1, IntPtr.Zero);
+        var info = new ICONINFO { fIcon = 1, hbmMask = mask, hbmColor = color };
+        trayIcon = CreateIconIndirect(ref info);
+        DeleteObject(color);
+        DeleteObject(mask);
+
+        var nid = TrayData();
+        nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        Shell_NotifyIconW(NIM_ADD, ref nid);
+    }
+
+    static NOTIFYICONDATAW TrayData() => new()
+    {
+        cbSize = (uint)Marshal.SizeOf<NOTIFYICONDATAW>(),
+        hWnd = tray, uID = 1, uCallbackMessage = WM_TRAY, hIcon = trayIcon,
+        szTip = "WinterIsComing ❄", szInfo = "", szInfoTitle = "",
+    };
+
+    static void CreatePopupResources()
+    {
+        if (popMemDC == IntPtr.Zero) popMemDC = CreateCompatibleDC(IntPtr.Zero);
+        if (popDib != IntPtr.Zero) DeleteObject(popDib);
+        var bmi = new BITMAPINFO
+        {
+            bmiHeader = new BITMAPINFOHEADER
+            {
+                biSize = (uint)Marshal.SizeOf<BITMAPINFOHEADER>(),
+                biWidth = popW, biHeight = -popH, biPlanes = 1, biBitCount = 32,
+            }
+        };
+        popDib = CreateDIBSection(popMemDC, ref bmi, 0, out popBits, IntPtr.Zero, 0);
+        SelectObject(popMemDC, popDib);
+
+        fontNorm = CreateFontW(-(int)(12.5f * scale), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI");
+        fontSemi = CreateFontW(-(int)(13.0f * scale), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI");
+        fontSmall = CreateFontW(-(int)(11.5f * scale), 0, 0, 0, 500, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI");
+        fontHead = CreateFontW(-(int)(10.5f * scale), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI");
+    }
+
+    static void TogglePopup()
+    {
+        if (IsWindowVisible(popup)) { HidePopup(); return; }
+        GetCursorPos(out POINT pt);
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, out RECT wa, 0);
+        int x = Math.Clamp(pt.X - popW / 2, wa.Left + 8, Math.Max(wa.Left + 8, wa.Right - popW - 8));
+        int y = Math.Max(wa.Top + 8, wa.Bottom - popH - 10);
+        hoverId = "";
+        SetWindowPos(popup, (IntPtr)(-1), x, y, popW, popH, 0x0040);   // SWP_SHOWWINDOW
+        SetForegroundWindow(popup);
+        InvalidateRect(popup, IntPtr.Zero, false);
+    }
+
+    static void HidePopup() => ShowWindow(popup, SW_HIDE);
+
+    static void OnPopupMouseMove(int px, int py)
+    {
+        float lx = px / scale, ly = py / scale;
+        string hit = "";
+        for (int i = popHits.Count - 1; i >= 0; i--)
+        {
+            var h = popHits[i];
+            if (lx >= h.x && lx <= h.x + h.w && ly >= h.y && ly <= h.y + h.h) { hit = h.id; break; }
+        }
+        if (hit != hoverId)
+        {
+            hoverId = hit;
+            InvalidateRect(popup, IntPtr.Zero, false);
+        }
+    }
+
+    static void OnPopupClick(int px, int py)
+    {
+        float lx = px / scale, ly = py / scale;
+        for (int i = popHits.Count - 1; i >= 0; i--)
+        {
+            var h = popHits[i];
+            if (lx >= h.x && lx <= h.x + h.w && ly >= h.y && ly <= h.y + h.h)
+            {
+                h.act();
+                InvalidateRect(popup, IntPtr.Zero, false);
+                return;
+            }
+        }
+    }
+
+    static uint GdiColor(byte r, byte g, byte b) => (uint)((b << 16) | (g << 8) | r);
+
+    static void AddText(float x, float y, float w, float h, string text, uint gdiCol, IntPtr font, uint fmt = DT_CENTER | DT_VCENTER | DT_SINGLELINE)
+    {
+        var rc = new RECT
+        {
+            Left = (int)MathF.Round(x * scale), Top = (int)MathF.Round(y * scale),
+            Right = (int)MathF.Round((x + w) * scale), Bottom = (int)MathF.Round((y + h) * scale)
+        };
+        popTexts.Add((rc, text, gdiCol, font, fmt));
+    }
+
+    static void DrawCard(uint* b, float x, float y, float w, float h, float rad, bool active, string id)
+    {
+        bool hov = hoverId == id;
+        float cx = (x + w * 0.5f) * scale, cy = (y + h * 0.5f) * scale;
+        float hw = w * 0.5f * scale, hh = h * 0.5f * scale, rr = rad * scale;
+        if (active)
+        {
+            Render.RoundRect(b, popW, popH, cx, cy, hw, hh, rr, 0, cx, cy, 0.48f, 0.40f, 0.96f);
+            Render.RoundRect(b, popW, popH, cx, cy, hw - 1.5f * scale, hh - 1.5f * scale, MathF.Max(1, rr - 1.5f * scale),
+                             0, cx, cy, 0.17f, 0.15f, 0.29f);
+        }
+        else
+        {
+            float bg = hov ? 0.21f : 0.15f, bgB = hov ? 0.27f : 0.20f;
+            Render.RoundRect(b, popW, popH, cx, cy, hw, hh, rr, 0, cx, cy, bg, bg, bgB);
+        }
+    }
+
+    static void DrawToggleRow(uint* b, float x, float y, float w, float h, string id, string label, bool on, Action drawIcon, Action onClick)
+    {
+        DrawCard(b, x, y, w, h, 10, false, id);
+        popHits.Add((x, y, w, h, id, onClick));
+        drawIcon?.Invoke();
+        AddText(x + (drawIcon != null ? 38f : 14f), y, w - 90f, h, label, GdiColor(236, 238, 246), fontSemi, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+        float sx = (x + w - 26f) * scale, sy = (y + h * 0.5f) * scale;
+        float sw = 17f * scale, sh = 9.5f * scale;
+        if (on) Render.RoundRect(b, popW, popH, sx, sy, sw, sh, sh, 0, sx, sy, 0.45f, 0.37f, 0.96f);
+        else Render.RoundRect(b, popW, popH, sx, sy, sw, sh, sh, 0, sx, sy, 0.27f, 0.28f, 0.34f);
+        float kx = on ? sx + 7.2f * scale : sx - 7.2f * scale;
+        Render.Circle(b, popW, popH, kx, sy, 7.0f * scale, 0.98f, 0.98f, 1.0f);
+    }
+
+    static void DrawSegmented(uint* b, float x, float y, float w, float h, string prefix, string[] labels, int activeIdx, Action<int> onPick)
+    {
+        float cx = (x + w * 0.5f) * scale, cy = (y + h * 0.5f) * scale;
+        Render.RoundRect(b, popW, popH, cx, cy, w * 0.5f * scale, h * 0.5f * scale, 10 * scale, 0, cx, cy, 0.14f, 0.14f, 0.19f);
+        float segW = (w - 4f) / labels.Length;
+        for (int i = 0; i < labels.Length; i++)
+        {
+            float sx = x + 2f + i * segW, sy = y + 2f, sh = h - 4f;
+            string id = $"{prefix}_{i}";
+            bool act = i == activeIdx, hov = hoverId == id;
+            if (act || hov)
+            {
+                float scx = (sx + segW * 0.5f) * scale, scy = (sy + sh * 0.5f) * scale;
+                float r = act ? 0.45f : 0.21f, g = act ? 0.37f : 0.21f, bl = act ? 0.96f : 0.27f;
+                Render.RoundRect(b, popW, popH, scx, scy, segW * 0.5f * scale, sh * 0.5f * scale, 8 * scale, 0, scx, scy, r, g, bl);
+            }
+            int cap = i;
+            popHits.Add((sx, sy, segW, sh, id, () => onPick(cap)));
+            AddText(sx, sy, segW, sh, labels[i], act ? GdiColor(255, 255, 255) : GdiColor(178, 180, 196), fontSmall);
+        }
+    }
+
+    static void DrawSceneIcon(uint* b, SceneKind kind, float cx, float cy, bool active)
+    {
+        float x = cx * scale, y = cy * scale, lw = 1.5f * scale;
+        float r = active ? 0.98f : 0.90f, g = active ? 0.98f : 0.91f, bl = active ? 1.0f : 0.95f;
+        switch (kind)
+        {
+            case SceneKind.Off:
+                for (int k = 0; k < 8; k++)
+                {
+                    float a1 = k * MathF.PI / 4 + 0.12f, a2 = (k + 1) * MathF.PI / 4 - 0.12f;
+                    Render.Line(b, popW, popH, x + MathF.Cos(a1) * 7.5f * scale, y + MathF.Sin(a1) * 7.5f * scale,
+                                x + MathF.Cos(a2) * 7.5f * scale, y + MathF.Sin(a2) * 7.5f * scale, lw, r, g, bl);
+                }
+                break;
+            case SceneKind.Snow:
+                for (int k = 0; k < 3; k++)
+                {
+                    float a = k * MathF.PI / 3;
+                    float dx = MathF.Cos(a) * 8f * scale, dy = MathF.Sin(a) * 8f * scale;
+                    Render.Line(b, popW, popH, x - dx, y - dy, x + dx, y + dy, lw, r, g, bl);
+                }
+                break;
+            case SceneKind.Auto:
+                Render.Circle(b, popW, popH, x + 3f * scale, y - 3f * scale, 4.2f * scale, r, g, bl);
+                Render.Circle(b, popW, popH, x + 3f * scale, y - 3f * scale, 2.7f * scale, 0.15f, 0.15f, 0.21f);
+                Render.RoundRect(b, popW, popH, x - 1.5f * scale, y + 2.5f * scale, 6.5f * scale, 3.5f * scale, 3.2f * scale, 0, x, y, r, g, bl);
+                break;
+            case SceneKind.Rain:
+                Render.RoundRect(b, popW, popH, x, y - 2.5f * scale, 7.2f * scale, 3.6f * scale, 3.4f * scale, 0, x, y, r, g, bl);
+                for (int k = -1; k <= 1; k++)
+                    Render.Line(b, popW, popH, x + k * 3.8f * scale, y + 3.2f * scale, x + (k * 3.8f - 1.2f) * scale, y + 7.2f * scale, lw, r, g, bl);
+                break;
+            case SceneKind.Storm:
+                Render.RoundRect(b, popW, popH, x, y - 3f * scale, 7.2f * scale, 3.6f * scale, 3.4f * scale, 0, x, y, r, g, bl);
+                Render.Line(b, popW, popH, x + 1f * scale, y + 1.5f * scale, x - 2f * scale, y + 5f * scale, lw, r, g, bl);
+                Render.Line(b, popW, popH, x - 2f * scale, y + 5f * scale, x + 1.5f * scale, y + 5f * scale, lw, r, g, bl);
+                Render.Line(b, popW, popH, x + 1.5f * scale, y + 5f * scale, x - 1f * scale, y + 8.5f * scale, lw, r, g, bl);
+                break;
+            case SceneKind.Wind:
+                Render.Line(b, popW, popH, x - 7f * scale, y - 4f * scale, x + 6f * scale, y - 4f * scale, lw, r, g, bl);
+                Render.Line(b, popW, popH, x - 5f * scale, y, x + 8f * scale, y, lw, r, g, bl);
+                Render.Line(b, popW, popH, x - 7f * scale, y + 4f * scale, x + 4f * scale, y + 4f * scale, lw, r, g, bl);
+                break;
+            case SceneKind.Sun:
+                Render.Circle(b, popW, popH, x, y, 3.8f * scale, r, g, bl);
+                for (int k = 0; k < 8; k++)
+                {
+                    float a = k * MathF.PI / 4;
+                    Render.Line(b, popW, popH, x + MathF.Cos(a) * 5.8f * scale, y + MathF.Sin(a) * 5.8f * scale,
+                                x + MathF.Cos(a) * 8.2f * scale, y + MathF.Sin(a) * 8.2f * scale, lw, r, g, bl);
+                }
+                break;
+            case SceneKind.Stars:
+                for (int k = 0; k < 5; k++)
+                {
+                    float a1 = k * 2 * MathF.PI / 5 - MathF.PI / 2;
+                    float a2 = (k + 2) % 5 * 2 * MathF.PI / 5 - MathF.PI / 2;
+                    Render.Line(b, popW, popH, x + MathF.Cos(a1) * 7.8f * scale, y + MathF.Sin(a1) * 7.8f * scale,
+                                x + MathF.Cos(a2) * 7.8f * scale, y + MathF.Sin(a2) * 7.8f * scale, lw * 0.85f, r, g, bl);
+                }
+                break;
+            case SceneKind.Leaves:
+                Render.RoundRect(b, popW, popH, x, y, 6.8f * scale, 3.4f * scale, 3.2f * scale, -0.55f, x, y, r, g, bl);
+                Render.Line(b, popW, popH, x - 5f * scale, y + 4f * scale, x + 4f * scale, y - 3f * scale, 1.1f * scale, 0.15f, 0.15f, 0.21f);
+                break;
+            case SceneKind.Blossoms:
+                for (int k = 0; k < 5; k++)
+                {
+                    float a = k * 2 * MathF.PI / 5 - MathF.PI / 2;
+                    Render.Circle(b, popW, popH, x + MathF.Cos(a) * 4.5f * scale, y + MathF.Sin(a) * 4.5f * scale, 2.8f * scale, r, g, bl);
+                }
+                Render.Circle(b, popW, popH, x, y, 2.0f * scale, 0.15f, 0.15f, 0.21f);
+                break;
+            case SceneKind.Bubbles:
+                Render.Circle(b, popW, popH, x - 2.2f * scale, y + 1.5f * scale, 5.2f * scale, r, g, bl);
+                Render.Circle(b, popW, popH, x - 2.2f * scale, y + 1.5f * scale, 3.7f * scale, 0.15f, 0.15f, 0.21f);
+                Render.Circle(b, popW, popH, x + 4.8f * scale, y - 4.2f * scale, 2.8f * scale, r, g, bl);
+                Render.Circle(b, popW, popH, x + 4.8f * scale, y - 4.2f * scale, 1.6f * scale, 0.15f, 0.15f, 0.21f);
+                break;
+            case SceneKind.Fireflies:
+                Render.Line(b, popW, popH, x - 7f * scale, y, x + 7f * scale, y, lw, r, g, bl);
+                Render.Line(b, popW, popH, x, y - 7f * scale, x, y + 7f * scale, lw, r, g, bl);
+                Render.Circle(b, popW, popH, x, y, 2.5f * scale, r, g, bl);
+                break;
+        }
+    }
+
+    static void PaintPopup()
+    {
+        PAINTSTRUCT ps;
+        IntPtr hdc = BeginPaint(popup, out ps);
+        uint* b = (uint*)popBits;
+        popHits.Clear();
+        popTexts.Clear();
+
+        // Dark slate-purple background (#181820)
+        uint bg = 0xFF181820;
+        new Span<uint>(b, popW * popH).Fill(bg);
+
+        // Top 4 Tabs: Scene | Reactions | Companion | Focus
+        string[] tabs = { "Scene", "Reactions", "Companion", "Focus" };
+        float tabW = (PopLogicalW - 24f) / 4f;
+        for (int i = 0; i < 4; i++)
+        {
+            float tx = 12f + i * tabW, ty = 12f, th = 28f;
+            string tid = $"tab_{i}";
+            bool act = i == activeTab, hov = hoverId == tid;
+            if (act || hov)
+            {
+                float tcx = (tx + tabW * 0.5f) * scale, tcy = (ty + th * 0.5f) * scale;
+                float r = act ? 0.45f : 0.21f, g = act ? 0.37f : 0.21f, bl = act ? 0.96f : 0.27f;
+                Render.RoundRect(b, popW, popH, tcx, tcy, tabW * 0.5f * scale, th * 0.5f * scale, 9 * scale, 0, tcx, tcy, r, g, bl);
+            }
+            int cap = i;
+            popHits.Add((tx, ty, tabW, th, tid, () => activeTab = cap));
+            AddText(tx, ty, tabW, th, tabs[i], act ? GdiColor(255, 255, 255) : GdiColor(168, 170, 188), fontSemi);
+        }
+
+        if (activeTab == 0) // Scene
+        {
+            (SceneKind kind, string name)[] scenes =
+            {
+                (SceneKind.Off, "Off"), (SceneKind.Snow, "Snow"), (SceneKind.Auto, "Auto"), (SceneKind.Rain, "Rain"),
+                (SceneKind.Storm, "Storm"), (SceneKind.Wind, "Wind"), (SceneKind.Sun, "Sun"), (SceneKind.Stars, "Stars"),
+                (SceneKind.Leaves, "Leaves"), (SceneKind.Blossoms, "Blossoms"), (SceneKind.Bubbles, "Bubbles"), (SceneKind.Fireflies, "Fireflies"),
+            };
+            float cw = 76f, ch = 60f, gap = 6f;
+            for (int i = 0; i < scenes.Length; i++)
+            {
+                int row = i / 4, col = i % 4;
+                float x = 12f + col * (cw + gap), y = 52f + row * (ch + gap);
+                var (sk, nm) = scenes[i];
+                bool act = world.Scene == sk;
+                string id = $"sc_{i}";
+                DrawCard(b, x, y, cw, ch, 10, act, id);
+                DrawSceneIcon(b, sk, x + cw * 0.5f, y + 22f, act);
+                AddText(x, y + 36f, cw, 20f, nm, act ? GdiColor(255, 255, 255) : GdiColor(216, 218, 230), fontSmall);
+                popHits.Add((x, y, cw, ch, id, () =>
+                {
+                    world.SetScene(sk);
+                    SaveSettingRaw("scene", ((int)sk).ToString());
+                }));
+            }
+
+            AddText(12f, 252f, PopLogicalW - 24f, 18f,
+                    world.Scene == SceneKind.Off ? "Only extras like fairy lights or the dimmer" : $"Active: {world.EffectiveScene}  •  Extras & window look",
+                    GdiColor(150, 152, 170), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+            DrawToggleRow(b, 12f, 276f, PopLogicalW - 24f, 40f, "fairy", "Fairy lights", world.LightsOn,
+                () =>
+                {
+                    float lx = 29f * scale, ly = 296f * scale;
+                    Render.Circle(b, popW, popH, lx, ly - 2f * scale, 4.2f * scale, 0.72f, 0.74f, 0.82f);
+                    Render.Circle(b, popW, popH, lx, ly - 2f * scale, 2.7f * scale, 0.15f, 0.15f, 0.21f);
+                    Render.Line(b, popW, popH, lx - 2f * scale, ly + 4f * scale, lx + 2f * scale, ly + 4f * scale, 1.5f * scale, 0.72f, 0.74f, 0.82f);
+                },
+                () => { world.LightsOn = !world.LightsOn; SaveSetting("fairyLights", world.LightsOn); });
+
+            AddText(12f, 328f, PopLogicalW - 24f, 16f, "WINDOW LOOK", GdiColor(170, 172, 188), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawSegmented(b, 12f, 350f, PopLogicalW - 24f, 34f, "look", new[] { "None", "Rainbow", "Flashlight", "Glow frame" }, (int)world.WinLook, idx =>
+            {
+                world.WinLook = (WindowLook)idx;
+                SaveSettingRaw("winLook", idx.ToString());
+            });
+        }
+        else if (activeTab == 1) // Reactions
+        {
+            DrawToggleRow(b, 12f, 54f, PopLogicalW - 24f, 40f, "sweep", "Mouse Sweep / Clear Everything", world.MouseSweepOn, null, () =>
+            {
+                world.MouseSweepOn = !world.MouseSweepOn;
+                SaveSetting("mouseSweep", world.MouseSweepOn);
+            });
+            DrawToggleRow(b, 12f, 100f, PopLogicalW - 24f, 40f, "balls", "Snowballs & Snowmen", world.SnowballsOn, null, () =>
+            {
+                world.SnowballsOn = !world.SnowballsOn;
+                SaveSetting("snowballs", world.SnowballsOn);
+            });
+            DrawToggleRow(b, 12f, 146f, PopLogicalW - 24f, 40f, "shake", "Shake snow when dragging windows", world.WindowShakeOn, null, () =>
+            {
+                world.WindowShakeOn = !world.WindowShakeOn;
+                SaveSetting("winShake", world.WindowShakeOn);
+            });
+
+            AddText(12f, 202f, PopLogicalW - 24f, 16f, "MOUSE TRAIL EFFECT", GdiColor(170, 172, 188), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawSegmented(b, 12f, 224f, PopLogicalW - 24f, 36f, "trail", new[] { "None", "Snowdust", "Sparkles", "Bubbles" }, world.MouseTrailMode, idx =>
+            {
+                world.MouseTrailMode = idx;
+                SaveSettingRaw("trail", idx.ToString());
+            });
+
+            DrawCard(b, 12f, 280f, PopLogicalW - 24f, 38f, 10, false, "clr_r");
+            AddText(12f, 280f, PopLogicalW - 24f, 38f, "Clear Snow, Water & Leaves", GdiColor(240, 242, 250), fontSemi);
+            popHits.Add((12f, 280f, PopLogicalW - 24f, 38f, "clr_r", () => { EndDrag(); world.ClearAll(); }));
+        }
+        else if (activeTab == 2) // Companion (Snow Vehicles!)
+        {
+            DrawToggleRow(b, 12f, 58f, PopLogicalW - 24f, 42f, "veh_on", "Snow Vehicle (Push & Clear)", world.CraneOn, null, () =>
+            {
+                world.SetCraneEnabled(!world.CraneOn);
+                SaveSetting("snowCrane", world.CraneOn);
+            });
+
+            AddText(12f, 114f, PopLogicalW - 24f, 16f, "CHOOSE VEHICLE", GdiColor(170, 172, 188), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+            (VehicleKind kind, string label, (float r, float g, float bl) col)[] vehs =
+            {
+                (VehicleKind.Bulldozer, "Bulldozer", (0.96f, 0.72f, 0.08f)),
+                (VehicleKind.SportsCar, "Sports Car", (0.90f, 0.16f, 0.20f)),
+                (VehicleKind.PickupTruck, "4x4 Truck", (0.16f, 0.48f, 0.88f)),
+                (VehicleKind.Tractor, "Tractor", (0.18f, 0.68f, 0.24f)),
+                (VehicleKind.MonsterTruck, "Monster", (0.58f, 0.22f, 0.84f)),
+            };
+            float vw = 102f, vh = 66f, vgap = 8f;
+            for (int i = 0; i < vehs.Length; i++)
+            {
+                int row = i / 3, col = i % 3;
+                float x = 12f + col * (vw + vgap), y = 138f + row * (vh + vgap);
+                var (vk, nm, cc) = vehs[i];
+                bool act = world.Crane.Kind == vk;
+                string id = $"veh_{i}";
+                DrawCard(b, x, y, vw, vh, 10, act, id);
+
+                // Mini vehicle badge
+                float mx = (x + vw * 0.5f) * scale, my = (y + 24f) * scale;
+                Render.RoundRect(b, popW, popH, mx, my, 12f * scale, 5f * scale, 3f * scale, 0, mx, my, cc.r, cc.g, cc.bl);
+                Render.RoundRect(b, popW, popH, mx - 2f * scale, my - 5f * scale, 6.5f * scale, 3.2f * scale, 2f * scale, 0, mx, my, cc.r, cc.g, cc.bl);
+                Render.Circle(b, popW, popH, mx - 7f * scale, my + 5f * scale, 3.2f * scale, 0.12f, 0.13f, 0.16f);
+                Render.Circle(b, popW, popH, mx + 7f * scale, my + 5f * scale, 3.2f * scale, 0.12f, 0.13f, 0.16f);
+
+                AddText(x, y + 39f, vw, 20f, nm, act ? GdiColor(255, 255, 255) : GdiColor(214, 216, 228), fontSmall);
+                popHits.Add((x, y, vw, vh, id, () =>
+                {
+                    world.Crane.Kind = vk;
+                    SaveSettingRaw("vehicle", ((int)vk).ToString());
+                    if (!world.CraneOn) { world.SetCraneEnabled(true); SaveSetting("snowCrane", true); }
+                }));
+            }
+
+            DrawCard(b, 12f, 294f, PopLogicalW - 24f, 38f, 10, false, "drop_v");
+            AddText(12f, 294f, PopLogicalW - 24f, 38f, "Re-drop Vehicle on Top Window", GdiColor(240, 242, 250), fontSemi);
+            popHits.Add((12f, 294f, PopLogicalW - 24f, 38f, "drop_v", () =>
+            {
+                if (!world.CraneOn) { world.SetCraneEnabled(true); SaveSetting("snowCrane", true); }
+                world.Crane.SurfaceId = -1;
+                world.Crane.State = CraneState.Patrol;
+            }));
+
+            AddText(12f, 344f, PopLogicalW - 24f, 22f, "Tip: Click & drag any vehicle to drop it on any app!", GdiColor(150, 152, 170), fontSmall);
+        }
+        else // Focus
+        {
+            AddText(12f, 56f, PopLogicalW - 24f, 16f, "WEATHER INTENSITY", GdiColor(170, 172, 188), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            int amtIdx = Cfg.TargetFlakes <= 120 ? 0 : (Cfg.TargetFlakes >= 500 ? 2 : 1);
+            DrawSegmented(b, 12f, 78f, PopLogicalW - 24f, 34f, "amt", new[] { "Light", "Medium", "Heavy" }, amtIdx, idx =>
+            {
+                Cfg.TargetFlakes = idx == 0 ? 120 : (idx == 2 ? 500 : 260);
+                SaveSettingRaw("amount", Cfg.TargetFlakes.ToString());
+            });
+
+            DrawToggleRow(b, 12f, 124f, PopLogicalW - 24f, 38f, "dim_on", "Screen Dimmer", world.DimmerOn, null, () =>
+            {
+                world.DimmerOn = !world.DimmerOn;
+                SaveSetting("dimmer", world.DimmerOn);
+            });
+
+            AddText(12f, 172f, PopLogicalW - 24f, 16f, "DIMMER LEVEL", GdiColor(170, 172, 188), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            int dimIdx = world.DimmerStrength <= 0.25f ? 0 : (world.DimmerStrength >= 0.45f ? 2 : 1);
+            DrawSegmented(b, 12f, 192f, PopLogicalW - 24f, 32f, "diml", new[] { "Soft 20%", "Medium 35%", "Deep 55%" }, dimIdx, idx =>
+            {
+                world.DimmerStrength = idx == 0 ? 0.20f : (idx == 2 ? 0.55f : 0.35f);
+                if (!world.DimmerOn) { world.DimmerOn = true; SaveSetting("dimmer", true); }
+                SaveSettingRaw("dimLevel", idx.ToString());
+            });
+
+            DrawToggleRow(b, 12f, 234f, PopLogicalW - 24f, 36f, "pause", "Pause All Effects", paused, null, () =>
+            {
+                paused = !paused;
+                if (paused) { EndDrag(); SetCatching(false); }
+                UpdateTimerResolution();
+                ShowWindow(overlay, paused ? SW_HIDE : SW_SHOWNOACTIVATE);
+            });
+
+            DrawToggleRow(b, 12f, 278f, PopLogicalW - 24f, 36f, "wp_on", "4K Scene Wallpapers", sceneWallpaperOn, null, () =>
+            {
+                sceneWallpaperOn = !sceneWallpaperOn;
+                SaveSetting("sceneWallpaper", sceneWallpaperOn);
+                SyncSceneWallpaper(force: true);
+            });
+
+            AddText(12f, 324f, PopLogicalW - 24f, 16f, "REFRESH RATE", GdiColor(170, 172, 188), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawSegmented(b, 12f, 344f, PopLogicalW - 24f, 34f, "hz", new[] { "60 Hz (Battery)", "144 Hz (Smooth)" }, highRefresh144 ? 1 : 0, idx =>
+            {
+                highRefresh144 = idx == 1;
+                SaveSetting("hz144", highRefresh144);
+                UpdateTimerResolution();
+            });
+
+            float bw3 = (PopLogicalW - 36f) / 3f;
+            DrawCard(b, 12f, 392f, bw3, 38f, 10, false, "f_clr");
+            AddText(12f, 392f, bw3, 38f, "Clear Snow", GdiColor(235, 237, 245), fontSmall);
+            popHits.Add((12f, 392f, bw3, 38f, "f_clr", () => { EndDrag(); world.ClearAll(); }));
+
+            DrawCard(b, 18f + bw3, 392f, bw3, 38f, 10, false, "f_hlp");
+            AddText(18f + bw3, 392f, bw3, 38f, "How to Play", GdiColor(235, 237, 245), fontSmall);
+            popHits.Add((18f + bw3, 392f, bw3, 38f, "f_hlp", () => { HidePopup(); ShowGuide(); }));
+
+            DrawCard(b, 24f + bw3 * 2, 392f, bw3, 38f, 10, false, "f_quit");
+            AddText(24f + bw3 * 2, 392f, bw3, 38f, "Quit", GdiColor(255, 130, 140), fontSemi);
+            popHits.Add((24f + bw3 * 2, 392f, bw3, 38f, "f_quit", () => { HidePopup(); Quit(); }));
+        }
+
+        GdiFlush();
+        SetBkMode(popMemDC, 1);
+        foreach (var t in popTexts)
+        {
+            var rc = t.rc;
+            SelectObject(popMemDC, t.font);
+            SetTextColor(popMemDC, t.color);
+            DrawTextW(popMemDC, t.text, t.text.Length, ref rc, t.fmt);
+        }
+
+        BitBlt(hdc, 0, 0, popW, popH, popMemDC, 0, 0, SRCCOPY);
+        EndPaint(popup, ref ps);
+    }
+
+    static void Quit()
+    {
+        if (hiResTimerActive) { timeEndPeriod(1); hiResTimerActive = false; }
+        if (frameTimer != IntPtr.Zero) { CloseHandle(frameTimer); frameTimer = IntPtr.Zero; }
+        if (wallpaperChangedByApp && !string.IsNullOrEmpty(origWallpaper) && File.Exists(origWallpaper))
+            try { SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, origWallpaper, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE); } catch { }
+        var nid = TrayData();
+        Shell_NotifyIconW(NIM_DELETE, ref nid);
+        DestroyWindow(popup);
+        DestroyWindow(overlay);
+        DestroyWindow(tray);
+        PostQuitMessage(0);
+    }
+}

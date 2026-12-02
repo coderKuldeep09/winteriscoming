@@ -1,0 +1,21 @@
+# Local user settings & binaries
+WinterIsComing/
+/WinterIsComing.exe
+send exe/
+*.exe
+
+# Windows build output
+WINTER_IS_COMING-main/windows/bin/
+WINTER_IS_COMING-main/windows/obj/
+*.pdb
+
+# Mac / Linux build & cache artifacts
+WINTER_IS_COMING-main/WinterIsComing
+WINTER_IS_COMING-main/dist/
+__pycache__/
+.pytest_cache/
+
+# Editor / OS files
+*.new
+.DS_Store
+.vscode/
