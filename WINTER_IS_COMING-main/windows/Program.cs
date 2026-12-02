@@ -398,7 +398,11 @@ sealed class LightString
 // MARK: - Snow-clearing push vehicles
 
 enum CraneState { Patrol, Dragging, Falling }
-enum VehicleKind { Bulldozer = 0, SportsCar = 1, PickupTruck = 2, Tractor = 3, MonsterTruck = 4 }
+enum VehicleKind
+{
+    Bulldozer = 0, SportsCar = 1, PickupTruck = 2, Tractor = 3, MonsterTruck = 4,
+    PoliceCar = 5, FireTruck = 6, CyberTruck = 7, FormulaCar = 8
+}
 
 sealed class SnowCrane
 {
@@ -413,9 +417,13 @@ sealed class SnowCrane
 
     public float SpeedMultiplier => Kind switch
     {
+        VehicleKind.FormulaCar => 1.85f,
+        VehicleKind.PoliceCar => 1.60f,
         VehicleKind.SportsCar => 1.55f,
+        VehicleKind.CyberTruck => 1.45f,
         VehicleKind.PickupTruck => 1.25f,
         VehicleKind.MonsterTruck => 1.20f,
+        VehicleKind.FireTruck => 1.15f,
         VehicleKind.Tractor => 0.95f,
         _ => 1.05f,
     };
@@ -702,7 +710,7 @@ sealed class SnowWorld
         }
     }
 
-    void SpawnClump(float x, float y, float vx, float vy, long sourceId)
+    void SpawnClump(float x, float y, float vx, float vy, long sourceId, float ignoreDur = 0.45f)
     {
         var f = Obtain();
         f.Clump = true;
@@ -718,7 +726,7 @@ sealed class SnowWorld
         f.R = 1; f.G = 1; f.B = 1;
         f.Vx = vx; f.Vy = vy;
         f.IgnoreId = sourceId;
-        f.IgnoreUntil = t + 0.35f;
+        f.IgnoreUntil = t + ignoreDur;
         f.X = x; f.Y = y;
     }
 
@@ -767,14 +775,14 @@ sealed class SnowWorld
             f.Layer = 2;
             f.Kind = SceneKind.Snow;
             f.Spin = 1f;   // full-gravity falling water splash streak
-            f.Size = Rnd.F(1.6f, 2.7f);
-            f.Alpha = 0.94f;
+            f.Size = Rnd.F(1.8f, 3.1f);
+            f.Alpha = 0.95f;
             f.R = Rnd.F(0.58f, 0.85f); f.G = Rnd.F(0.84f, 0.96f); f.B = 1.0f;
             f.X = x + Rnd.F(-3f, 3f);
             f.Y = y - 1.5f;
             f.Vx = swipeVx * Rnd.F(0.45f, 1.05f) + Rnd.F(-45f, 45f);
-            f.Vy = -Rnd.F(55f, 145f) + Math.Clamp(swipeVy * 0.35f, -90f, 25f);
-            f.Life = Rnd.F(0.65f, 1.15f);
+            f.Vy = -Rnd.F(30f, 115f) + Math.Clamp(swipeVy * 0.35f, -80f, 65f);
+            f.Life = Rnd.F(1.0f, 1.8f);
         }
     }
 
@@ -850,62 +858,70 @@ sealed class SnowWorld
         }
     }
 
+    void SpawnSweptLeaf(float x, float y, float vx, float vy, bool pink, long sourceId)
+    {
+        if (Flakes.Count >= Cfg.MaxClumps + Cfg.TargetFlakes) return;
+        var f = Obtain();
+        f.Clump = false; f.IsTrail = false; f.IsSplash = false; f.Resting = false; f.RestSurfaceId = -1;
+        f.InFront = false; f.Layer = 2;
+        f.Kind = pink ? SceneKind.Blossoms : SceneKind.Leaves;
+        f.Size = Rnd.F(4f, 6.5f); f.Alpha = 0.90f;
+        f.R = pink ? 1.0f : 0.94f; f.G = pink ? 0.74f : 0.46f; f.B = pink ? 0.85f : 0.14f;
+        f.X = x; f.Y = y;
+        f.Vx = vx; f.Vy = vy;
+        f.SwayAmp = 14; f.SwayFreq = 2f; f.Phase = Rnd.F(0, 6.28f); f.WindFactor = 0.5f;
+        f.Angle = Rnd.F(0, 6.28f); f.Spin = Rnd.F(-5, 5);
+        f.IgnoreId = sourceId; f.IgnoreUntil = t + (sourceId == GroundId ? 2.5f : 0.45f);
+    }
+
     void SweepSurface(Pile p, long surfaceId, float mx, float my, float mdx, float mdy, float dt)
     {
-        if (my > p.TopY + 10 || my < p.TopY - 26) return;
+        float topReach = MathF.Max(26f, p.MaxH + 12f);
+        if (my > p.TopY + 10 || my < p.TopY - topReach) return;
         float lo = MathF.Min(mx, mx - mdx) - 16f, hi = MathF.Max(mx, mx - mdx) + 16f;
         int c0 = p.Col(MathF.Max(p.MinX, lo)), c1 = p.Col(MathF.Min(p.MinX + p.Width - 0.1f, hi));
         if (c0 < 0 || c1 < 0) return;
 
         float invDt = 1f / MathF.Max(dt, 0.003f);
         float vmx = mdx * invDt, vmy = mdy * invDt;
-        bool canBrushSnow = !SnowballsOn || (activeBall == null && MathF.Abs(mdy) > MathF.Abs(mdx) * 1.6f && MathF.Abs(vmy) > 540f);
-        float vx = Math.Clamp(vmx * 0.23f, -320, 320), vy = Math.Clamp(vmy * 0.13f - 45f, -240, 80);
+        bool canBrushSnow = !SnowballsOn || (activeBall == null && (MathF.Abs(vmy) > 280f || MathF.Abs(vmx) > 420f));
+        float vx = Math.Clamp(vmx * 0.25f, -320, 320), vy = Math.Clamp(vmy * 0.15f - 30f, -220, 90);
+        float clumpIgnore = surfaceId == GroundId ? 2.5f : 0.45f;
         int waterSplashed = 0, leafSpawned = 0, snowSpawned = 0;
 
         for (int c = c0; c <= c1; c++)
         {
             if (p.Occ[c]) continue;
-            if (p.W[c] > 0.20f)
+            if (p.W[c] > 0.15f)
             {
-                float takenW = p.W[c] * 0.65f;
+                float takenW = p.W[c] * 0.78f;
                 p.W[c] -= takenW;
-                if (p.W[c] < 0.12f) p.W[c] = 0;
+                if (p.W[c] < 0.10f) p.W[c] = 0;
                 p.WaterDirty = true;
-                if (waterSplashed < 4)
+                if (waterSplashed < 6)
                 {
                     SpawnWaterSwipe(p.ColX(c), p.TopY - p.W[c], vx, vy, 3, addRipple: waterSplashed == 0);
                     waterSplashed++;
                 }
             }
-            if (p.L[c] > 0.25f)
+            if (p.L[c] > 0.20f)
             {
                 p.L[c] = MathF.Max(0, p.L[c] - 1.8f);
                 p.LeafDirty = true;
-                if (leafSpawned < 2 && Flakes.Count < Cfg.MaxClumps + Cfg.TargetFlakes)
+                if (leafSpawned < 2)
                 {
-                    var f = Obtain();
-                    f.Clump = false; f.IsTrail = false; f.IsSplash = false; f.Resting = false; f.RestSurfaceId = -1;
-                    f.InFront = false; f.Layer = 2;
-                    f.Kind = p.LeafIsPink ? SceneKind.Blossoms : SceneKind.Leaves;
-                    f.Size = Rnd.F(4f, 6.5f); f.Alpha = 0.90f;
-                    f.R = p.LeafIsPink ? 1.0f : 0.94f; f.G = p.LeafIsPink ? 0.74f : 0.46f; f.B = p.LeafIsPink ? 0.85f : 0.14f;
-                    f.X = p.ColX(c); f.Y = p.TopY - p.L[c] - 2f;
-                    f.Vx = vx * 0.6f + Rnd.F(-30, 30); f.Vy = vy * 0.7f;
-                    f.SwayAmp = 14; f.SwayFreq = 2f; f.Phase = Rnd.F(0, 6.28f); f.WindFactor = 0.5f;
-                    f.Angle = Rnd.F(0, 6.28f); f.Spin = Rnd.F(-5, 5);
-                    f.IgnoreId = surfaceId; f.IgnoreUntil = t + 0.45f;
+                    SpawnSweptLeaf(p.ColX(c), p.TopY - p.L[c] - 2f, vx * 0.6f + Rnd.F(-30, 30), vy * 0.7f, p.LeafIsPink, surfaceId);
                     leafSpawned++;
                 }
             }
             if (canBrushSnow && p.H[c] > 0.2f)
             {
-                float take = MathF.Min(p.H[c], 2.2f);
+                float take = MathF.Min(p.H[c], 2.5f);
                 p.H[c] -= take;
                 p.Dirty = true;
-                if (snowSpawned < 3 && take > 0.4f && Flakes.Count < Cfg.MaxClumps + Cfg.TargetFlakes)
+                if (snowSpawned < 4 && take > 0.3f && Flakes.Count < Cfg.MaxClumps + Cfg.TargetFlakes)
                 {
-                    SpawnClump(p.ColX(c), p.TopY - p.H[c], vx + Rnd.F(-35, 35), vy - Rnd.F(10, 40), surfaceId);
+                    SpawnClump(p.ColX(c), p.TopY - p.H[c], vx + Rnd.F(-40, 40), vy - Rnd.F(-15, 35), surfaceId, clumpIgnore);
                     snowSpawned++;
                 }
             }
@@ -956,14 +972,15 @@ sealed class SnowWorld
         }
 
         // 2. Sweep accumulated snow, water puddles, and leaf piles on taskbar & visible window tops
-        if (GroundIsTaskbar && my <= Ground.TopY + 10 && my >= Ground.TopY - 26)
+        float gReach = MathF.Max(26f, Ground.MaxH + 12f);
+        if (GroundIsTaskbar && my <= Ground.TopY + 10 && my >= Ground.TopY - gReach)
         {
             SweepSurface(Ground, GroundId, mx, my, mdx, mdy, dt);
             return;
         }
         foreach (var w in Order)
         {
-            if (Piles.TryGetValue(w.Id, out var p) && my <= p.TopY + 10 && my >= p.TopY - 26 && mx >= p.MinX && mx <= p.MinX + p.Width)
+            if (Piles.TryGetValue(w.Id, out var p) && my <= p.TopY + 10 && my >= p.TopY - MathF.Max(26f, p.MaxH + 12f) && mx >= p.MinX && mx <= p.MinX + p.Width)
             {
                 SweepSurface(p, w.Id, mx, my, mdx, mdy, dt);
                 return;
@@ -2025,10 +2042,11 @@ sealed class SnowWorld
         if (Crane.BladeSnow <= 0.05f) { Crane.BladeSnow = 0; return; }
         float spillX = Crane.Dir > 0 ? p.MinX + p.Width + 6f : p.MinX - 6f;
         float spillY = p.TopY - 4f;
+        float ignoreDur = surfaceId == GroundId ? 2.5f : 0.45f;
         int cnt = Math.Clamp((int)(4 + Crane.BladeSnow * 0.65f), 4, 24);
         for (int k = 0; k < cnt; k++)
             SpawnClump(spillX + Rnd.F(-4, 4), spillY - Rnd.F(0, 10),
-                       Crane.Dir * Rnd.F(35, 95), Rnd.F(-10, 35), surfaceId);
+                       Crane.Dir * Rnd.F(35, 95), Rnd.F(-10, 35), surfaceId, ignoreDur);
         Crane.BladeSnow = 0;
     }
 
@@ -2042,25 +2060,47 @@ sealed class SnowWorld
         if (c0 >= 0 && c1 >= 0)
         {
             bool dirty = false;
+            float clumpIgnore = surfaceId == GroundId ? 2.5f : 0.45f;
+            int waterSplashed = 0, leafSpawned = 0, snowSpawned = 0;
             for (int c = c0; c <= c1; c++)
             {
                 if (p.Occ[c]) continue;
-                if (p.W[c] > 0.6f && Rnd.F(0, 1) < 0.18f)
+                if (p.W[c] > 0.12f)
                 {
-                    SpawnSplash(p.ColX(c), p.TopY - p.W[c], 0.68f, 0.88f, 1.0f, 1, 7f, addRipple: false);
-                    p.W[c] *= 0.65f;
+                    float takenW = p.W[c] * 0.85f;
+                    p.W[c] -= takenW;
+                    if (p.W[c] < 0.08f) p.W[c] = 0;
                     p.WaterDirty = true;
+                    if (waterSplashed < 3)
+                    {
+                        SpawnWaterSwipe(newBlade + Crane.Dir * 2f, p.TopY - p.W[c], Crane.Dir * 115f, -35f, 3, addRipple: waterSplashed == 0);
+                        waterSplashed++;
+                    }
                 }
-                if (p.L[c] > 0.1f) { p.L[c] = 0; p.LeafDirty = true; }
+                if (p.L[c] > 0.1f)
+                {
+                    p.L[c] = 0;
+                    p.LeafDirty = true;
+                    if (leafSpawned < 2)
+                    {
+                        SpawnSweptLeaf(newBlade + Crane.Dir * 2f, p.TopY - 3f, Crane.Dir * Rnd.F(55, 115), -Rnd.F(25, 65), p.LeafIsPink, surfaceId);
+                        leafSpawned++;
+                    }
+                }
                 if (p.H[c] <= 0.05f) continue;
                 float taken = p.H[c];
                 p.H[c] = 0;
                 Crane.BladeSnow += taken;
                 dirty = true;
+                if (snowSpawned < 2 && taken > 0.35f && Rnd.F(0, 1) < 0.55f && Flakes.Count < Cfg.MaxClumps + Cfg.TargetFlakes)
+                {
+                    SpawnClump(newBlade + Crane.Dir * 3f, p.TopY - 3f, Crane.Dir * Rnd.F(35, 105), Rnd.F(-45, 35), surfaceId, clumpIgnore);
+                    snowSpawned++;
+                }
             }
             if (dirty) p.Dirty = true;
-            if (Crane.BladeSnow > 3f && Rnd.F(0, 1) < 0.06f)
-                SpawnClump(newBlade + Crane.Dir * 3f, p.TopY - 4f, Crane.Dir * Rnd.F(25, 65), -Rnd.F(20, 55), surfaceId);
+            if (dirty && Crane.BladeSnow > 1.5f && snowSpawned == 0 && Rnd.F(0, 1) < 0.45f && Flakes.Count < Cfg.MaxClumps + Cfg.TargetFlakes)
+                SpawnClump(newBlade + Crane.Dir * 3f, p.TopY - 4f, Crane.Dir * Rnd.F(30, 85), Rnd.F(-40, 30), surfaceId, clumpIgnore);
         }
 
         // Also wake & fling any resting leaves/petals along the plow path
@@ -3070,6 +3110,88 @@ unsafe static class Render
                 // Giant monster tires
                 DrawTire(buf, bw, bh, cx - d * 10.2f * s, cy - 7.0f * s, 7.0f * s, 3.4f * s, c.WheelPhase * 0.8f, d, 0.98f, 0.50f, 0.08f, s);
                 DrawTire(buf, bw, bh, cx + d * 10.2f * s, cy - 7.0f * s, 7.0f * s, 3.4f * s, c.WheelPhase * 0.8f, d, 0.98f, 0.50f, 0.08f, s);
+                break;
+            }
+            case VehicleKind.PoliceCar:
+            {
+                Glow(buf, bw, bh, cx + d * 21f * s, cy - 7.5f * s, 10.5f * s, 0.40f, 0.92f, 0.96f, 1.0f);
+                // Sleek black cruiser body with white police door panel
+                RoundRect(buf, bw, bh, cx - d * 1f * s, cy - 7.4f * s, 18.5f * s, 3.9f * s, 2.5f * s, 0, cx, cy, 0.12f, 0.14f, 0.18f);
+                RoundRect(buf, bw, bh, cx - d * 1f * s, cy - 7.4f * s, 7.5f * s, 3.5f * s, 1.0f * s, 0, cx, cy, 0.95f, 0.96f, 0.99f);
+                RoundRect(buf, bw, bh, cx - d * 2.5f * s, cy - 12.6f * s, 9.2f * s, 3.3f * s, 2.4f * s, 0, cx, cy, 0.95f, 0.96f, 0.99f);
+                RoundRect(buf, bw, bh, cx - d * 1.2f * s, cy - 12.6f * s, 6.4f * s, 2.1f * s, 1.4f * s, 0, cx, cy, 0.14f, 0.24f, 0.38f);
+                Circle(buf, bw, bh, cx + d * 17.5f * s, cy - 7.4f * s, 1.5f * s, 0.96f, 0.98f, 1.0f);
+                // Flashing red/blue police lightbar
+                bool redBright = MathF.Sin(w.Time * 14f) >= 0f;
+                DrawBeacon(buf, bw, bh, cx - d * 3.8f * s, cy - 17.0f * s, w.Time, 1.0f, redBright ? 0.18f : 0.08f, 0.22f, s);
+                DrawBeacon(buf, bw, bh, cx - d * 0.8f * s, cy - 17.0f * s, w.Time + 0.42f, 0.12f, redBright ? 0.45f : 0.65f, 1.0f, s);
+                float pbx = cx + d * 20.5f * s, pTop = cy - 9.8f * s - bladeOffY, pBot = cy - 1.0f * s - bladeOffY;
+                Line(buf, bw, bh, cx + d * 13f * s, cy - 4.5f * s, pbx, pBot - 2f * s, 2.2f * s, 0.22f, 0.24f, 0.28f);
+                DrawSnowWave(buf, bw, bh, pbx, pBot, c.BladeSnow, d, s);
+                DrawPlowBlade(buf, bw, bh, pbx, pTop, pBot, d, 0.20f, 0.56f, 0.98f, s);
+                DrawTire(buf, bw, bh, cx - d * 11.2f * s, cy - 4.4f * s, 4.4f * s, 2.4f * s, c.WheelPhase, d, 0.82f, 0.85f, 0.90f, s);
+                DrawTire(buf, bw, bh, cx + d * 10.5f * s, cy - 4.4f * s, 4.4f * s, 2.4f * s, c.WheelPhase, d, 0.82f, 0.85f, 0.90f, s);
+                break;
+            }
+            case VehicleKind.FireTruck:
+            {
+                Glow(buf, bw, bh, cx + d * 20f * s, cy - 10f * s, 10.0f * s, 0.38f, 1.0f, 0.94f, 0.72f);
+                // Bright red fire engine body + white safety stripe + silver equipment panel
+                RoundRect(buf, bw, bh, cx - d * 0.5f * s, cy - 11.5f * s, 17.5f * s, 6.2f * s, 2.0f * s, 0, cx, cy, 0.88f, 0.12f, 0.14f);
+                RoundRect(buf, bw, bh, cx - d * 0.5f * s, cy - 10.2f * s, 16.5f * s, 1.0f * s, 0.4f * s, 0, cx, cy, 0.96f, 0.97f, 0.99f);
+                RoundRect(buf, bw, bh, cx - d * 8.5f * s, cy - 12.2f * s, 6.2f * s, 3.6f * s, 1.0f * s, 0, cx, cy, 0.76f, 0.80f, 0.86f);
+                RoundRect(buf, bw, bh, cx + d * 11.2f * s, cy - 13.8f * s, 4.5f * s, 3.2f * s, 1.0f * s, 0, cx, cy, 0.16f, 0.28f, 0.42f);
+                // Roof ladder
+                Line(buf, bw, bh, cx - d * 15f * s, cy - 19.2f * s, cx + d * 5.5f * s, cy - 19.2f * s, 1.5f * s, 0.86f, 0.90f, 0.94f);
+                Line(buf, bw, bh, cx - d * 15f * s, cy - 21.4f * s, cx + d * 5.5f * s, cy - 21.4f * s, 1.2f * s, 0.82f, 0.86f, 0.92f);
+                for (int k = -3; k <= 1; k++)
+                    Line(buf, bw, bh, cx + d * (k * 4.2f - 2f) * s, cy - 21.4f * s, cx + d * (k * 4.2f - 2f) * s, cy - 19.2f * s, 1.0f * s, 0.82f, 0.86f, 0.92f);
+                Circle(buf, bw, bh, cx + d * 16.8f * s, cy - 10.5f * s, 1.6f * s, 1.0f, 0.95f, 0.72f);
+                DrawBeacon(buf, bw, bh, cx + d * 11.2f * s, cy - 19.8f * s, w.Time, 1.0f, 0.22f, 0.18f, s);
+                float pbx = cx + d * 21.0f * s, pTop = cy - 14.5f * s - bladeOffY, pBot = cy - 1.2f * s - bladeOffY;
+                Line(buf, bw, bh, cx + d * 11f * s, cy - 7.5f * s, pbx - d * 1f * s, pBot - 3.5f * s, 2.8f * s, 0.26f, 0.29f, 0.34f);
+                DrawSnowWave(buf, bw, bh, pbx, pBot, c.BladeSnow, d, s);
+                DrawPlowBlade(buf, bw, bh, pbx, pTop, pBot, d, 0.94f, 0.22f, 0.18f, s);
+                DrawTire(buf, bw, bh, cx - d * 11.2f * s, cy - 5.0f * s, 5.0f * s, 2.5f * s, c.WheelPhase, d, 0.88f, 0.16f, 0.18f, s);
+                DrawTire(buf, bw, bh, cx + d * 10.2f * s, cy - 5.0f * s, 5.0f * s, 2.5f * s, c.WheelPhase, d, 0.88f, 0.16f, 0.18f, s);
+                break;
+            }
+            case VehicleKind.CyberTruck:
+            {
+                Glow(buf, bw, bh, cx + d * 20f * s, cy - 10.0f * s, 10.5f * s, 0.42f, 0.45f, 0.95f, 1.0f);
+                // Angular brushed-steel Cybertruck wedge body
+                RoundRect(buf, bw, bh, cx - d * 0.5f * s, cy - 9.2f * s, 17.5f * s, 3.8f * s, 1.0f * s, 0, cx, cy, 0.72f, 0.76f, 0.82f);
+                Triangle(buf, bw, bh, cx - d * 17.5f * s, cy - 11.2f * s, cx - d * 2.5f * s, cy - 18.8f * s, cx + d * 16.5f * s, cy - 11.2f * s, 0.78f, 0.82f, 0.88f);
+                Triangle(buf, bw, bh, cx - d * 11.0f * s, cy - 11.8f * s, cx - d * 2.2f * s, cy - 16.8f * s, cx + d * 8.5f * s, cy - 11.8f * s, 0.14f, 0.20f, 0.30f);
+                // Glowing cyan LED front bar
+                Line(buf, bw, bh, cx + d * 14.5f * s, cy - 10.5f * s, cx + d * 17.5f * s, cy - 10.5f * s, 1.8f * s, 0.42f, 0.95f, 1.0f);
+                float pbx = cx + d * 20.5f * s, pTop = cy - 11.5f * s - bladeOffY, pBot = cy - 1.2f * s - bladeOffY;
+                Line(buf, bw, bh, cx + d * 12f * s, cy - 6.0f * s, pbx - d * 1f * s, pBot - 3f * s, 2.5f * s, 0.24f, 0.28f, 0.34f);
+                DrawSnowWave(buf, bw, bh, pbx, pBot, c.BladeSnow, d, s);
+                DrawPlowBlade(buf, bw, bh, pbx, pTop, pBot, d, 0.42f, 0.90f, 0.98f, s);
+                DrawTire(buf, bw, bh, cx - d * 10.8f * s, cy - 5.2f * s, 5.2f * s, 2.6f * s, c.WheelPhase, d, 0.42f, 0.92f, 1.0f, s);
+                DrawTire(buf, bw, bh, cx + d * 10.5f * s, cy - 5.2f * s, 5.2f * s, 2.6f * s, c.WheelPhase, d, 0.42f, 0.92f, 1.0f, s);
+                break;
+            }
+            case VehicleKind.FormulaCar:
+            {
+                Glow(buf, bw, bh, cx + d * 21f * s, cy - 5.5f * s, 9.0f * s, 0.36f, 0.35f, 0.96f, 1.0f);
+                // Rear carbon wing
+                Line(buf, bw, bh, cx - d * 15.5f * s, cy - 7.5f * s, cx - d * 18.0f * s, cy - 13.5f * s, 2.0f * s, 0.14f, 0.16f, 0.20f);
+                Line(buf, bw, bh, cx - d * 21.0f * s, cy - 13.8f * s, cx - d * 15.0f * s, cy - 13.4f * s, 2.6f * s, 0.06f, 0.72f, 0.86f);
+                // Low-slung F1 teal chassis + tapered nose cone
+                RoundRect(buf, bw, bh, cx - d * 2.0f * s, cy - 6.0f * s, 14.5f * s, 2.8f * s, 1.8f * s, 0, cx, cy, 0.06f, 0.72f, 0.86f);
+                Triangle(buf, bw, bh, cx + d * 9.5f * s, cy - 7.8f * s, cx + d * 19.5f * s, cy - 4.2f * s, cx + d * 9.5f * s, cy - 3.6f * s, 0.06f, 0.72f, 0.86f);
+                // Roll hoop + driver helmet
+                RoundRect(buf, bw, bh, cx - d * 3.5f * s, cy - 9.5f * s, 2.6f * s, 2.2f * s, 1.0f * s, 0, cx, cy, 0.12f, 0.14f, 0.18f);
+                Circle(buf, bw, bh, cx - d * 0.8f * s, cy - 9.6f * s, 2.3f * s, 0.98f, 0.84f, 0.14f);
+                // Front wing splitter acting as snow plow
+                float pbx = cx + d * 21.0f * s, pTop = cy - 7.5f * s - bladeOffY, pBot = cy - 1.0f * s - bladeOffY;
+                DrawSnowWave(buf, bw, bh, pbx, pBot, c.BladeSnow, d, s);
+                DrawPlowBlade(buf, bw, bh, pbx, pTop, pBot, d, 0.08f, 0.80f, 0.94f, s);
+                // Open-wheel F1 tires
+                DrawTire(buf, bw, bh, cx - d * 11.5f * s, cy - 5.0f * s, 5.0f * s, 2.6f * s, c.WheelPhase * 1.1f, d, 0.12f, 0.84f, 0.96f, s);
+                DrawTire(buf, bw, bh, cx + d * 11.0f * s, cy - 4.4f * s, 4.4f * s, 2.3f * s, c.WheelPhase * 1.2f, d, 0.12f, 0.84f, 0.96f, s);
                 break;
             }
             default: // VehicleKind.Bulldozer
@@ -4210,13 +4332,13 @@ static unsafe class Program
         }
         else if (activeTab == 2) // Companion (Snow Vehicles!)
         {
-            DrawToggleRow(b, 12f, 58f, PopLogicalW - 24f, 42f, "veh_on", "Snow Vehicle (Push & Clear)", world.CraneOn, null, () =>
+            DrawToggleRow(b, 12f, 54f, PopLogicalW - 24f, 38f, "veh_on", "Snow Vehicle (Push & Clear)", world.CraneOn, null, () =>
             {
                 world.SetCraneEnabled(!world.CraneOn);
                 SaveSetting("snowCrane", world.CraneOn);
             });
 
-            AddText(12f, 114f, PopLogicalW - 24f, 16f, "CHOOSE VEHICLE", GdiColor(170, 172, 188), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            AddText(12f, 102f, PopLogicalW - 24f, 16f, "CHOOSE VEHICLE", GdiColor(170, 172, 188), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
             (VehicleKind kind, string label, (float r, float g, float bl) col)[] vehs =
             {
@@ -4225,25 +4347,50 @@ static unsafe class Program
                 (VehicleKind.PickupTruck, "4x4 Truck", (0.16f, 0.48f, 0.88f)),
                 (VehicleKind.Tractor, "Tractor", (0.18f, 0.68f, 0.24f)),
                 (VehicleKind.MonsterTruck, "Monster", (0.58f, 0.22f, 0.84f)),
+                (VehicleKind.PoliceCar, "Police Car", (0.18f, 0.46f, 0.94f)),
+                (VehicleKind.FireTruck, "Fire Truck", (0.88f, 0.14f, 0.16f)),
+                (VehicleKind.CyberTruck, "Cybertruck", (0.74f, 0.78f, 0.85f)),
+                (VehicleKind.FormulaCar, "F1 Racer", (0.06f, 0.74f, 0.88f)),
             };
-            float vw = 102f, vh = 66f, vgap = 8f;
+            float vw = 102f, vh = 56f, vgapX = 8f, vgapY = 6f;
             for (int i = 0; i < vehs.Length; i++)
             {
                 int row = i / 3, col = i % 3;
-                float x = 12f + col * (vw + vgap), y = 138f + row * (vh + vgap);
+                float x = 12f + col * (vw + vgapX), y = 124f + row * (vh + vgapY);
                 var (vk, nm, cc) = vehs[i];
                 bool act = world.Crane.Kind == vk;
                 string id = $"veh_{i}";
                 DrawCard(b, x, y, vw, vh, 10, act, id);
 
                 // Mini vehicle badge
-                float mx = (x + vw * 0.5f) * scale, my = (y + 24f) * scale;
-                Render.RoundRect(b, popW, popH, mx, my, 12f * scale, 5f * scale, 3f * scale, 0, mx, my, cc.r, cc.g, cc.bl);
-                Render.RoundRect(b, popW, popH, mx - 2f * scale, my - 5f * scale, 6.5f * scale, 3.2f * scale, 2f * scale, 0, mx, my, cc.r, cc.g, cc.bl);
-                Render.Circle(b, popW, popH, mx - 7f * scale, my + 5f * scale, 3.2f * scale, 0.12f, 0.13f, 0.16f);
-                Render.Circle(b, popW, popH, mx + 7f * scale, my + 5f * scale, 3.2f * scale, 0.12f, 0.13f, 0.16f);
+                float mx = (x + vw * 0.5f) * scale, my = (y + 20f) * scale;
+                float bodyR = vk == VehicleKind.PoliceCar ? 0.14f : cc.r;
+                float bodyG = vk == VehicleKind.PoliceCar ? 0.16f : cc.g;
+                float bodyB = vk == VehicleKind.PoliceCar ? 0.22f : cc.bl;
+                Render.RoundRect(b, popW, popH, mx, my, 11.5f * scale, 4.2f * scale, 2.6f * scale, 0, mx, my, bodyR, bodyG, bodyB);
+                Render.RoundRect(b, popW, popH, mx - 1.5f * scale, my - 4.4f * scale, 5.8f * scale, 2.8f * scale, 1.8f * scale, 0, mx, my,
+                                 vk == VehicleKind.PoliceCar ? 0.94f : bodyR, vk == VehicleKind.PoliceCar ? 0.96f : bodyG, vk == VehicleKind.PoliceCar ? 0.99f : bodyB);
+                if (vk == VehicleKind.PoliceCar)
+                {
+                    Render.Circle(b, popW, popH, mx - 3.2f * scale, my - 7.5f * scale, 1.5f * scale, 1.0f, 0.20f, 0.22f);
+                    Render.Circle(b, popW, popH, mx + 0.4f * scale, my - 7.5f * scale, 1.5f * scale, 0.20f, 0.55f, 1.0f);
+                }
+                else if (vk == VehicleKind.FireTruck)
+                {
+                    Render.Line(b, popW, popH, mx - 8f * scale, my - 7.5f * scale, mx + 4f * scale, my - 7.5f * scale, 1.2f * scale, 0.88f, 0.90f, 0.94f);
+                }
+                else if (vk == VehicleKind.CyberTruck)
+                {
+                    Render.Line(b, popW, popH, mx + 7f * scale, my - 1.2f * scale, mx + 11.5f * scale, my - 1.2f * scale, 1.4f * scale, 0.42f, 0.95f, 1.0f);
+                }
+                else if (vk == VehicleKind.FormulaCar)
+                {
+                    Render.Line(b, popW, popH, mx - 12f * scale, my - 6.5f * scale, mx - 8f * scale, my - 6.5f * scale, 1.6f * scale, cc.r, cc.g, cc.bl);
+                }
+                Render.Circle(b, popW, popH, mx - 6.8f * scale, my + 4.4f * scale, 2.8f * scale, 0.12f, 0.13f, 0.16f);
+                Render.Circle(b, popW, popH, mx + 6.8f * scale, my + 4.4f * scale, 2.8f * scale, 0.12f, 0.13f, 0.16f);
 
-                AddText(x, y + 39f, vw, 20f, nm, act ? GdiColor(255, 255, 255) : GdiColor(214, 216, 228), fontSmall);
+                AddText(x, y + 32f, vw, 20f, nm, act ? GdiColor(255, 255, 255) : GdiColor(214, 216, 228), fontSmall);
                 popHits.Add((x, y, vw, vh, id, () =>
                 {
                     world.Crane.Kind = vk;
@@ -4252,16 +4399,16 @@ static unsafe class Program
                 }));
             }
 
-            DrawCard(b, 12f, 294f, PopLogicalW - 24f, 38f, 10, false, "drop_v");
-            AddText(12f, 294f, PopLogicalW - 24f, 38f, "Re-drop Vehicle on Top Window", GdiColor(240, 242, 250), fontSemi);
-            popHits.Add((12f, 294f, PopLogicalW - 24f, 38f, "drop_v", () =>
+            DrawCard(b, 12f, 316f, PopLogicalW - 24f, 38f, 10, false, "drop_v");
+            AddText(12f, 316f, PopLogicalW - 24f, 38f, "Re-drop Vehicle on Top Window", GdiColor(240, 242, 250), fontSemi);
+            popHits.Add((12f, 316f, PopLogicalW - 24f, 38f, "drop_v", () =>
             {
                 if (!world.CraneOn) { world.SetCraneEnabled(true); SaveSetting("snowCrane", true); }
                 world.Crane.SurfaceId = -1;
                 world.Crane.State = CraneState.Patrol;
             }));
 
-            AddText(12f, 344f, PopLogicalW - 24f, 22f, "Tip: Click & drag any vehicle to drop it on any app!", GdiColor(150, 152, 170), fontSmall);
+            AddText(12f, 362f, PopLogicalW - 24f, 22f, "Tip: Click & drag any vehicle to drop it on any app!", GdiColor(150, 152, 170), fontSmall);
         }
         else // Focus
         {
