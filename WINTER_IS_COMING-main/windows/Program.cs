@@ -5585,6 +5585,7 @@ static unsafe class Program
     static bool hiResTimerActive;
     static IntPtr frameTimer;
     static bool sceneWallpaperOn = true;
+    const int WallpapersPerScene = 20;
     static SceneKind lastWallpaperScene = (SceneKind)(-1);
     static int lastWallpaperVar = -1;
     static readonly int[] wpVariants = new int[16];
@@ -5653,7 +5654,7 @@ static unsafe class Program
         multiMonitorOn = Setting("multiMon");
         soundOn = Setting("cozySound");
         liveWeatherOn = Setting("liveWeather");
-        for (int wi = 0; wi < wpVariants.Length; wi++) wpVariants[wi] = Math.Clamp(SettingInt($"wpVar_{wi}", 0), 0, 9);
+        for (int wi = 0; wi < wpVariants.Length; wi++) wpVariants[wi] = Math.Clamp(SettingInt($"wpVar_{wi}", 0), 0, WallpapersPerScene - 1);
         if (multiMonitorOn) ApplyOverlayBounds(resizeWorld: false);
         UpdateTimerResolution();
         InitWallpaperState();
@@ -6124,16 +6125,28 @@ static unsafe class Program
         _ => null
     };
 
-    static string ResolveWallpaperFile(string file)
+    static string ResolveWallpaperFile(string sceneFolder, string file)
     {
         if (file == null) return null;
         string exeDir = Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
-        string p1 = Path.Combine(exeDir, "wallpapers", file);
-        if (File.Exists(p1)) return p1;
-        string p2 = Path.Combine(AppContext.BaseDirectory, "wallpapers", file);
-        if (File.Exists(p2)) return p2;
-        string p3 = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "WinterIsComing", "wallpapers", file);
-        string p4 = Path.Combine(Path.GetTempPath(), "WinterIsComing", "wallpapers", file);
+        foreach (var root in new[] { exeDir, AppContext.BaseDirectory })
+        {
+            if (string.IsNullOrEmpty(root)) continue;
+            string pSub = Path.Combine(root, "wallpapers", sceneFolder, file);
+            if (File.Exists(pSub)) return pSub;
+            string pFlat = Path.Combine(root, "wallpapers", file);
+            if (File.Exists(pFlat)) return pFlat;
+        }
+        string appDataWp = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "WinterIsComing", "wallpapers");
+        string tempWp = Path.Combine(Path.GetTempPath(), "WinterIsComing", "wallpapers");
+        string p3 = Path.Combine(appDataWp, sceneFolder, file);
+        string p4 = Path.Combine(tempWp, sceneFolder, file);
+        if (File.Exists(p3)) return p3;
+        if (File.Exists(p4)) return p4;
+        string p3Flat = Path.Combine(appDataWp, file);
+        string p4Flat = Path.Combine(tempWp, file);
+        if (File.Exists(p3Flat)) return p3Flat;
+        if (File.Exists(p4Flat)) return p4Flat;
         try
         {
             using var res = typeof(Program).Assembly.GetManifestResourceStream("WinterIsComing.wallpapers." + file);
@@ -6157,27 +6170,27 @@ static unsafe class Program
             }
         }
         catch { }
-        return File.Exists(p3) ? p3 : (File.Exists(p4) ? p4 : null);
+        return null;
     }
 
     static string ResolveWallpaperPath(SceneKind eff)
     {
         string baseName = WallpaperBaseName(eff);
         if (baseName == null) return null;
-        int idx = Math.Clamp(wpVariants[(int)eff], 0, 9);
+        int idx = Math.Clamp(wpVariants[(int)eff], 0, WallpapersPerScene - 1);
         if (idx > 0)
         {
-            string vPath = ResolveWallpaperFile($"{baseName}_{idx + 1}.jpg");
+            string vPath = ResolveWallpaperFile(baseName, $"{baseName}_{idx + 1}.jpg");
             if (vPath != null) return vPath;
         }
-        return ResolveWallpaperFile(baseName + ".jpg");
+        return ResolveWallpaperFile(baseName, baseName + ".jpg");
     }
 
     static void CycleWallpaper(int delta)
     {
         var eff = world.EffectiveScene;
         if (WallpaperBaseName(eff) == null) return;
-        int idx = (wpVariants[(int)eff] + delta + 10) % 10;
+        int idx = (wpVariants[(int)eff] + delta + WallpapersPerScene) % WallpapersPerScene;
         wpVariants[(int)eff] = idx;
         SaveSettingRaw($"wpVar_{(int)eff}", idx.ToString());
         if (!sceneWallpaperOn) { sceneWallpaperOn = true; SaveSetting("sceneWallpaper", true); }
@@ -6832,7 +6845,7 @@ static unsafe class Program
                 SaveSetting("dayTint", world.DayTintOn);
             });
 
-            // 10-Wallpaper Switcher for active weather + 4K Wallpaper toggle
+            // 20-Wallpaper Switcher for active weather + 4K Wallpaper toggle
             var effSc = world.EffectiveScene;
             bool hasWp = WallpaperBaseName(effSc) != null;
             int curWp = hasWp ? wpVariants[(int)effSc] + 1 : 0;
@@ -6842,7 +6855,7 @@ static unsafe class Program
             if (hasWp) popHits.Add((12f, 314f, 32f, 32f, "wp_prev", () => CycleWallpaper(-1)));
 
             DrawCard(b, 48f, 314f, leftW - 72f, 32f, 8, sceneWallpaperOn && hasWp, "wp_next_lbl");
-            AddText(48f, 314f, leftW - 72f, 32f, hasWp ? $"Wallpaper  {curWp} / 10  (Next)" : "No Wallpaper (Off)",
+            AddText(48f, 314f, leftW - 72f, 32f, hasWp ? $"Wallpaper  {curWp} / {WallpapersPerScene}  (Next)" : "No Wallpaper (Off)",
                     sceneWallpaperOn && hasWp ? GdiColor(255, 255, 255) : GdiColor(175, 177, 194), fontSmall);
             if (hasWp) popHits.Add((48f, 314f, leftW - 72f, 32f, "wp_next_lbl", () => CycleWallpaper(1)));
 

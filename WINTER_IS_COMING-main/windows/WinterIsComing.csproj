@@ -12,7 +12,7 @@
   </PropertyGroup>
 
   <ItemGroup Condition="'$(EmbedWallpapers)' == 'true'">
-    <EmbeddedResource Include="..\..\wallpapers\*.jpg" LogicalName="WinterIsComing.wallpapers.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\..\wallpapers\**\*.jpg" LogicalName="WinterIsComing.wallpapers.%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>
