@@ -600,6 +600,19 @@ sealed class SnowWorld
         }
     }
 
+    SceneKind lastEffScene = (SceneKind)(-1);
+
+    int SceneTarget(SceneKind eff) => eff switch
+    {
+        SceneKind.Storm => (int)(Cfg.TargetFlakes * 1.45f),
+        SceneKind.Stars => Math.Min(110, Cfg.TargetFlakes / 2),
+        SceneKind.Fireflies => Math.Min(55, Cfg.TargetFlakes / 4),
+        SceneKind.Bubbles => Math.Min(45, Cfg.TargetFlakes / 5),
+        SceneKind.Sun => Math.Min(80, Cfg.TargetFlakes / 3),
+        SceneKind.Leaves or SceneKind.Blossoms => Math.Min(130, Cfg.TargetFlakes / 2),
+        _ => Cfg.TargetFlakes,
+    };
+
     public void SetScene(SceneKind s)
     {
         if (Scene == s) return;
@@ -611,6 +624,7 @@ sealed class SnowWorld
         Ripples.Clear();
         for (int i = Flakes.Count - 1; i >= 0; i--)
             if (s == SceneKind.Off || (!Flakes[i].Clump && !Flakes[i].IsTrail)) Recycle(i);
+        lastEffScene = (SceneKind)(-1);
     }
 
     void SpawnFlake(float? y = null)
@@ -646,10 +660,12 @@ sealed class SnowWorld
             case SceneKind.Storm:
                 bool storm = eff == SceneKind.Storm;
                 f.InFront = false;
-                f.Size = Rnd.F(storm ? 12f : 9f, storm ? 20f : 15f);
-                f.Vx = Rnd.F(storm ? 120f : 35f, storm ? 190f : 65f);
-                f.Vy = Rnd.F(storm ? 560f : 440f, storm ? 780f : 640f);
-                f.Alpha = Rnd.F(0.32f, storm ? 0.72f : 0.58f);
+                f.X = storm ? Rnd.F(-160, W + 40) : Rnd.F(-60, W + 40);
+                f.Y = y ?? -Rnd.F(2, storm ? 130f : 95f);
+                f.Size = Rnd.F(storm ? 10f : 8f, storm ? 21f : 16f);
+                f.Vx = Rnd.F(storm ? 85f : 20f, storm ? 225f : 75f);
+                f.Vy = Rnd.F(storm ? 450f : 360f, storm ? 860f : 690f);
+                f.Alpha = Rnd.F(0.30f, storm ? 0.74f : 0.60f);
                 f.R = 0.72f; f.G = 0.86f; f.B = 1.0f;
                 f.SwayAmp = 0;
                 break;
@@ -1395,7 +1411,7 @@ sealed class SnowWorld
                         if (prevY <= s && f.Y > s)
                         {
                             if (pilesSnow) pile.Add(c, f.Clump ? 1.6f : f.Size * 0.16f);
-                            else if (isRain) pile.AddWater(c, f.Kind == SceneKind.Storm ? 0.18f : 0.11f);
+                            else if (isRain) pile.AddWater(c, (f.Kind == SceneKind.Storm ? 0.28f : 0.17f) * MathF.Max(1f, MathF.Sqrt(LayerScale)));
                             else if (isLeaf) pile.AddLeaf(c, 0.55f, f.Kind == SceneKind.Blossoms);
                             hitSurfaceId = w.Id;
                             hitY = s;
@@ -1414,7 +1430,7 @@ sealed class SnowWorld
                         {
                             float gain = GroundIsTaskbar ? Cfg.TaskbarGain : 1;
                             if (pilesSnow) Ground.Add(c, (f.Clump ? 1.6f : f.Size * 0.12f) * gain);
-                            else if (isRain) Ground.AddWater(c, (f.Kind == SceneKind.Storm ? 0.16f : 0.10f) * gain);
+                            else if (isRain) Ground.AddWater(c, (f.Kind == SceneKind.Storm ? 0.25f : 0.16f) * gain * MathF.Max(1f, MathF.Sqrt(LayerScale)));
                             else if (isLeaf) Ground.AddLeaf(c, 0.50f * gain, f.Kind == SceneKind.Blossoms);
                         }
                         if (!Ground.Occ[c])
@@ -1480,19 +1496,20 @@ sealed class SnowWorld
             else if (!f.Clump && !f.IsTrail && !f.IsSplash) normal++;
         }
 
-        if (eff == SceneKind.Off) return;
-        int target = eff switch
+        if (eff == SceneKind.Off) { lastEffScene = eff; return; }
+        int target = SceneTarget(eff);
+        bool scatterAcrossScreen = eff is SceneKind.Stars or SceneKind.Fireflies or SceneKind.Sun;
+        if (eff != lastEffScene)
         {
-            SceneKind.Storm => (int)(Cfg.TargetFlakes * 1.35f),
-            SceneKind.Stars => Math.Min(110, Cfg.TargetFlakes / 2),
-            SceneKind.Fireflies => Math.Min(55, Cfg.TargetFlakes / 4),
-            SceneKind.Bubbles => Math.Min(45, Cfg.TargetFlakes / 5),
-            SceneKind.Sun => Math.Min(80, Cfg.TargetFlakes / 3),
-            SceneKind.Leaves or SceneKind.Blossoms => Math.Min(130, Cfg.TargetFlakes / 2),
-            _ => Cfg.TargetFlakes,
-        };
-        int deficit = Math.Min(8, target - normal);
-        for (int k = 0; k < deficit; k++) SpawnFlake(eff is SceneKind.Stars or SceneKind.Fireflies or SceneKind.Sun ? Rnd.F(10, H - 30) : null);
+            lastEffScene = eff;
+            int need = Math.Max(0, target - normal);
+            for (int k = 0; k < need; k++)
+                SpawnFlake(Rnd.F(-20f, MathF.Max(40f, H * 0.92f)));
+            return;
+        }
+        int maxPerFrame = eff is SceneKind.Rain or SceneKind.Storm ? Math.Max(24, target / 6) : 12;
+        int deficit = Math.Min(maxPerFrame, Math.Max(0, target - normal));
+        for (int k = 0; k < deficit; k++) SpawnFlake(scatterAcrossScreen ? Rnd.F(10, H - 30) : null);
     }
 
     // MARK: Fairy lights
@@ -3558,7 +3575,7 @@ static unsafe class Program
             DimmerStrength = savedDim == 0 ? 0.20f : (savedDim == 2 ? 0.55f : 0.35f),
         };
         if (Enum.IsDefined(typeof(VehicleKind), savedVeh)) world.Crane.Kind = (VehicleKind)savedVeh;
-        if (Enum.IsDefined(typeof(SceneKind), savedScene)) world.Scene = (SceneKind)savedScene;
+        if (Enum.IsDefined(typeof(SceneKind), savedScene)) world.SetScene((SceneKind)savedScene);
         if (Enum.IsDefined(typeof(WindowLook), savedLook)) world.WinLook = (WindowLook)savedLook;
         world.SetLayerLevel(savedLayer);
         SyncSceneWallpaper(force: true);
