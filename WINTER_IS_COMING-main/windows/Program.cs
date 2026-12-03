@@ -5318,7 +5318,7 @@ static unsafe class Program
     static IntPtr overlay, tray, popup, screenDC, memDC, dib, bits, trayIcon;
     static IntPtr popMemDC, popDib, popBits, fontNorm, fontSemi, fontSmall, fontHead;
     static int bw, bh, vx0, vy0, popW, popH;
-    const float PopLogicalW = 392, PopLogicalH = 474;
+    const float PopLogicalW = 392, PopLogicalH = 492;
     static int activeTab = 0;   // 0=Scene, 1=Effects, 2=Vehicles, 3=Buddies, 4=Focus
     static string hoverId = "";
     static bool popTracking;
@@ -5331,6 +5331,8 @@ static unsafe class Program
     static bool paused, fsPaused;
     static bool highRefresh144, autoPauseFsOn = true, hotkeyOn = true, multiMonitorOn, soundOn, liveWeatherOn;
     static string liveWeatherLabel = "Live Weather: Off";
+    static string statusNotice = "";
+    static double statusNoticeUntil;
     static SceneKind? pendingLiveScene;
     static readonly object lwLock = new();
     static bool prevMouseDown, wasInPopupClick;
@@ -6011,6 +6013,11 @@ static unsafe class Program
     static void SaveSettingRaw(string key, string value)
     {
         settings[key] = value;
+        FlushSettings();
+    }
+
+    static void FlushSettings()
+    {
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(settingsPath));
@@ -6019,6 +6026,98 @@ static unsafe class Program
             File.WriteAllLines(settingsPath, lines);
         }
         catch { /* not being able to remember a setting is not worth crashing over */ }
+    }
+
+    static void SaveAllCurrentSettings(string notice = null)
+    {
+        int dimIdx = world.DimmerStrength <= 0.25f ? 0 : (world.DimmerStrength >= 0.45f ? 2 : 1);
+        settings["scene"] = ((int)world.Scene).ToString();
+        settings["winLook"] = ((int)world.WinLook).ToString();
+        settings["fairyLights"] = world.LightsOn ? "1" : "0";
+        settings["skyEffects"] = world.SkyEffectsOn ? "1" : "0";
+        settings["dayTint"] = world.DayTintOn ? "1" : "0";
+        settings["mouseSweep"] = world.MouseSweepOn ? "1" : "0";
+        settings["snowballs"] = world.SnowballsOn ? "1" : "0";
+        settings["winShake"] = world.WindowShakeOn ? "1" : "0";
+        settings["clickBurst"] = world.ClickBurstOn ? "1" : "0";
+        settings["campfire"] = world.CampfireOn ? "1" : "0";
+        settings["footprints"] = world.FootprintsOn ? "1" : "0";
+        settings["trail"] = world.MouseTrailMode.ToString();
+        settings["layerWidth"] = world.LayerLevel.ToString();
+        settings["sweepSplash"] = world.SplashLevel.ToString();
+        settings["snowCrane"] = world.CraneOn ? "1" : "0";
+        settings["vehicle"] = ((int)world.Crane.Kind).ToString();
+        settings["rampJump"] = world.RampJumpOn ? "1" : "0";
+        settings["buddiesOn"] = world.BuddiesOn ? "1" : "0";
+        settings["buddiesAuto"] = world.BuddiesAuto ? "1" : "0";
+        settings["buddyCount"] = world.BuddyCount.ToString();
+        settings["buddyMask"] = world.ManualMask.ToString();
+        settings["buddyEmotes"] = world.BuddyEmotesOn ? "1" : "0";
+        settings["toyBall"] = world.ToyBallOn ? "1" : "0";
+        settings["buddyHats"] = world.BuddyHatsOn ? "1" : "0";
+        settings["amount"] = Cfg.TargetFlakes.ToString();
+        settings["dimmer"] = world.DimmerOn ? "1" : "0";
+        settings["dimLevel"] = dimIdx.ToString();
+        settings["liveWeather"] = liveWeatherOn ? "1" : "0";
+        settings["cozySound"] = soundOn ? "1" : "0";
+        settings["autoPauseFs"] = autoPauseFsOn ? "1" : "0";
+        settings["hotkeyOn"] = hotkeyOn ? "1" : "0";
+        settings["sceneWallpaper"] = sceneWallpaperOn ? "1" : "0";
+        settings["multiMon"] = multiMonitorOn ? "1" : "0";
+        settings["hz144"] = highRefresh144 ? "1" : "0";
+        FlushSettings();
+        statusNotice = notice ?? "Saved permanently! App always opens on this setup.";
+        statusNoticeUntil = clock.Elapsed.TotalSeconds + 4.5;
+    }
+
+    static void ApplyBestDefaults()
+    {
+        if (paused) paused = false;
+        world.SetScene(SceneKind.Snow);
+        world.WinLook = WindowLook.Frost;
+        world.LightsOn = true;
+        world.SkyEffectsOn = true;
+        world.DayTintOn = false;
+        world.MouseSweepOn = true;
+        world.SnowballsOn = true;
+        world.WindowShakeOn = true;
+        world.ClickBurstOn = true;
+        world.CampfireOn = true;
+        world.FootprintsOn = true;
+        world.MouseTrailMode = 2;       // Golden sparkles
+        world.SetLayerLevel(1);         // Normal balanced snow/water depth
+        world.SplashLevel = 2;          // Normal splash
+        world.SetCraneEnabled(true);
+        world.Crane.Kind = VehicleKind.PickupTruck;
+        world.RampJumpOn = true;
+        world.BuddiesOn = true;
+        world.BuddiesAuto = true;
+        world.BuddyCount = 5;
+        world.ManualMask = 1;
+        world.BuddyEmotesOn = true;
+        world.ToyBallOn = true;
+        world.BuddyHatsOn = false;
+        Cfg.TargetFlakes = 260;
+        world.DimmerOn = false;
+        world.DimmerStrength = 0.35f;
+
+        liveWeatherOn = false;
+        lock (lwLock) liveWeatherLabel = "Live Weather: Off";
+        soundOn = false;
+        autoPauseFsOn = true;
+        hotkeyOn = true;
+        sceneWallpaperOn = true;
+        bool monChanged = multiMonitorOn;
+        multiMonitorOn = false;
+        highRefresh144 = false;
+
+        if (monChanged) ApplyOverlayBounds(resizeWorld: true);
+        UpdateTimerResolution();
+        SyncHotkey();
+        ShowWindow(overlay, fsPaused ? SW_HIDE : SW_SHOWNOACTIVATE);
+        SyncSceneWallpaper(force: true);
+        CozySound.Sync(false, world.EffectiveScene);
+        SaveAllCurrentSettings("Best Default preset applied & saved!");
     }
 
     /// A small how-to-play note: the app has no window, so this is where people learn the tricks
@@ -6815,26 +6914,38 @@ static unsafe class Program
                 UpdateTimerResolution();
             });
 
-            DrawToggleRow(b, 12f, 336f, PopLogicalW - 24f, 34f, "pause", "Pause All Effects", paused, null, ToggleUserPause);
+            DrawToggleRow(b, 12f, 334f, PopLogicalW - 24f, 32f, "pause", "Pause All Effects", paused, null, ToggleUserPause);
+
+            bool recentlySaved = clock.Elapsed.TotalSeconds < statusNoticeUntil;
+            DrawCard(b, 12f, 372f, mw2, 34f, 9, recentlySaved, "f_save");
+            AddText(12f, 372f, mw2, 34f, "Save Permanent", recentlySaved ? GdiColor(255, 255, 255) : GdiColor(156, 232, 186), fontSemi);
+            popHits.Add((12f, 372f, mw2, 34f, "f_save", () => SaveAllCurrentSettings()));
+
+            DrawCard(b, 18f + mw2, 372f, mw2, 34f, 9, false, "f_def");
+            AddText(18f + mw2, 372f, mw2, 34f, "Best Default", GdiColor(170, 206, 255), fontSemi);
+            popHits.Add((18f + mw2, 372f, mw2, 34f, "f_def", () => ApplyBestDefaults()));
 
             float bw3 = (PopLogicalW - 36f) / 3f;
-            DrawCard(b, 12f, 378f, bw3, 36f, 10, false, "f_clr");
-            AddText(12f, 378f, bw3, 36f, "Clear Snow", GdiColor(235, 237, 245), fontSmall);
-            popHits.Add((12f, 378f, bw3, 36f, "f_clr", () => { EndDrag(); world.ClearAll(); }));
+            DrawCard(b, 12f, 412f, bw3, 34f, 10, false, "f_clr");
+            AddText(12f, 412f, bw3, 34f, "Clear Snow", GdiColor(235, 237, 245), fontSmall);
+            popHits.Add((12f, 412f, bw3, 34f, "f_clr", () => { EndDrag(); world.ClearAll(); }));
 
-            DrawCard(b, 18f + bw3, 378f, bw3, 36f, 10, false, "f_hlp");
-            AddText(18f + bw3, 378f, bw3, 36f, "How to Play", GdiColor(235, 237, 245), fontSmall);
-            popHits.Add((18f + bw3, 378f, bw3, 36f, "f_hlp", () => { HidePopup(); ShowGuide(); }));
+            DrawCard(b, 18f + bw3, 412f, bw3, 34f, 10, false, "f_hlp");
+            AddText(18f + bw3, 412f, bw3, 34f, "How to Play", GdiColor(235, 237, 245), fontSmall);
+            popHits.Add((18f + bw3, 412f, bw3, 34f, "f_hlp", () => { HidePopup(); ShowGuide(); }));
 
-            DrawCard(b, 24f + bw3 * 2, 378f, bw3, 36f, 10, false, "f_quit");
-            AddText(24f + bw3 * 2, 378f, bw3, 36f, "Quit", GdiColor(255, 130, 140), fontSemi);
-            popHits.Add((24f + bw3 * 2, 378f, bw3, 36f, "f_quit", () => { HidePopup(); Quit(); }));
+            DrawCard(b, 24f + bw3 * 2, 412f, bw3, 34f, 10, false, "f_quit");
+            AddText(24f + bw3 * 2, 412f, bw3, 34f, "Quit", GdiColor(255, 130, 140), fontSemi);
+            popHits.Add((24f + bw3 * 2, 412f, bw3, 34f, "f_quit", () => { HidePopup(); Quit(); }));
 
             string lwCopy;
             lock (lwLock) lwCopy = liveWeatherLabel;
-            AddText(12f, 422f, PopLogicalW - 24f, 24f,
-                    liveWeatherOn ? lwCopy : (hotkeyOn ? "Hotkey: Ctrl+Shift+W  •  Click desktop for bursts" : "Click desktop for bursts  •  Drag buds & ball!"),
-                    GdiColor(154, 156, 176), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            string footTxt = clock.Elapsed.TotalSeconds < statusNoticeUntil && !string.IsNullOrEmpty(statusNotice)
+                ? statusNotice
+                : (liveWeatherOn ? lwCopy : (hotkeyOn ? "Hotkey: Ctrl+Shift+W  •  Click desktop for bursts" : "Click desktop for bursts  •  Drag buds & ball!"));
+            AddText(12f, 452f, PopLogicalW - 24f, 24f, footTxt,
+                    clock.Elapsed.TotalSeconds < statusNoticeUntil ? GdiColor(156, 236, 188) : GdiColor(154, 156, 176),
+                    fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         }
 
         GdiFlush();
