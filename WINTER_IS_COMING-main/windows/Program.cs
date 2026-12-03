@@ -697,7 +697,7 @@ sealed class SnowWorld
         SceneKind.Fireflies => Math.Min(55, Cfg.TargetFlakes / 4),
         SceneKind.Bubbles => Math.Min(45, Cfg.TargetFlakes / 5),
         SceneKind.Sun => Math.Min(80, Cfg.TargetFlakes / 3),
-        SceneKind.Fireworks => 6,
+        SceneKind.Fireworks => 10,
         SceneKind.Confetti => Math.Min(160, Cfg.TargetFlakes * 2 / 3),
         SceneKind.Leaves or SceneKind.Blossoms => Math.Min(130, Cfg.TargetFlakes / 2),
         _ => Cfg.TargetFlakes,
@@ -804,15 +804,21 @@ sealed class SnowWorld
                 break;
             case SceneKind.Fireworks:
             {
+                float launchY = (Ground?.TopY ?? H) - 4f;
+                // Spread blasts randomly across the upper-middle sky up to the very top
+                float targetY = Rnd.F(0, 1) < 0.62f ? Rnd.F(H * 0.06f, H * 0.28f) : Rnd.F(H * 0.28f, H * 0.54f);
+                float dist = MathF.Max(80f, launchY - targetY);
+                float gRocket = Cfg.Gravity * 0.22f;
+                float v0 = MathF.Sqrt(2f * gRocket * dist);
                 f.IsRocket = true;
                 f.InFront = false;
-                f.X = Rnd.F(W * 0.10f, W * 0.90f);
-                f.Y = (Ground?.TopY ?? H) - 4f;
-                f.Vx = Rnd.F(-55f, 55f);
-                f.Vy = -Rnd.F(360f, 540f);
-                f.Size = Rnd.F(2.4f, 3.6f);
+                f.X = Rnd.F(W * 0.08f, W * 0.92f);
+                f.Y = launchY;
+                f.Vx = Rnd.F(-65f, 65f);
+                f.Vy = -v0 * Rnd.F(1.02f, 1.14f);
+                f.Size = Rnd.F(2.5f, 3.8f);
                 f.Alpha = 1.0f;
-                f.Life = Rnd.F(0.55f, 0.95f);
+                f.Life = (v0 / gRocket) * Rnd.F(0.84f, 0.99f);
                 f.MaxLife = f.Life;
                 int fc = (int)Rnd.F(0, 5);
                 (f.R, f.G, f.B) = fc switch
@@ -1275,8 +1281,8 @@ sealed class SnowWorld
     public void TriggerCelebration()
     {
         CelebrationTimer = 6.0f;
-        for (int k = 0; k < 3; k++)
-            SpawnFireworkBurst(W * (0.22f + 0.28f * k), H * Rnd.F(0.20f, 0.42f), Rnd.F(0.4f, 1.0f), Rnd.F(0.4f, 1.0f), Rnd.F(0.4f, 1.0f));
+        for (int k = 0; k < 4; k++)
+            SpawnFireworkBurst(W * (0.18f + 0.21f * k), H * Rnd.F(0.10f, 0.46f), Rnd.F(0.4f, 1.0f), Rnd.F(0.4f, 1.0f), Rnd.F(0.4f, 1.0f));
         if (BuddyEmotesOn)
             foreach (var b in Buddies)
                 SpawnEmote(b.X, b.Y - (b.IsFlying ? 14f : 28f), 2, 1.0f, 0.88f, 0.28f);
@@ -1285,20 +1291,34 @@ sealed class SnowWorld
     void SpawnFireworkBurst(float x, float y, float r, float g, float b)
     {
         if (Ripples.Count < 140)
-            Ripples.Add(new SplashRipple { X = x, Y = y, Age = 0, MaxAge = 0.45f, MaxR = 32f, R = r, G = g, B = b });
-        int n = 22;
-        for (int k = 0; k < n && Flakes.Count < Cfg.MaxClumps + Cfg.TargetFlakes + 90; k++)
+            Ripples.Add(new SplashRipple { X = x, Y = y, Age = 0, MaxAge = 0.52f, MaxR = 40f, R = r, G = g, B = b });
+        int n = 28;
+        for (int k = 0; k < n && Flakes.Count < Cfg.MaxClumps + Cfg.TargetFlakes + 120; k++)
         {
-            float ang = k * (2f * MathF.PI / n) + Rnd.F(-0.14f, 0.14f);
-            float spd = Rnd.F(70f, 195f);
+            float ang = k * (2f * MathF.PI / n) + Rnd.F(-0.12f, 0.12f);
+            float spd = Rnd.F(95f, 235f);
             var f = Obtain();
             f.Clump = false; f.IsTrail = false; f.IsSplash = false; f.IsRocket = false; f.IsSpark = true;
             f.Resting = false; f.RestSurfaceId = -1; f.InFront = false; f.Layer = 2; f.Kind = SceneKind.Fireworks;
-            f.Size = Rnd.F(1.8f, 3.0f); f.Alpha = 1.0f;
+            f.Size = Rnd.F(1.8f, 3.2f); f.Alpha = 1.0f;
             f.R = r; f.G = g; f.B = b;
             f.X = x; f.Y = y;
             f.Vx = MathF.Cos(ang) * spd; f.Vy = MathF.Sin(ang) * spd;
-            f.Life = Rnd.F(0.65f, 1.15f); f.MaxLife = f.Life;
+            f.Life = Rnd.F(0.70f, 1.25f); f.MaxLife = f.Life;
+        }
+        int inner = 12;
+        for (int k = 0; k < inner && Flakes.Count < Cfg.MaxClumps + Cfg.TargetFlakes + 120; k++)
+        {
+            float ang = k * (2f * MathF.PI / inner) + Rnd.F(-0.20f, 0.20f);
+            float spd = Rnd.F(35f, 88f);
+            var f = Obtain();
+            f.Clump = false; f.IsTrail = false; f.IsSplash = false; f.IsRocket = false; f.IsSpark = true;
+            f.Resting = false; f.RestSurfaceId = -1; f.InFront = false; f.Layer = 2; f.Kind = SceneKind.Fireworks;
+            f.Size = Rnd.F(1.4f, 2.3f); f.Alpha = 0.96f;
+            f.R = 1.0f; f.G = 0.94f; f.B = 0.68f;
+            f.X = x; f.Y = y;
+            f.Vx = MathF.Cos(ang) * spd; f.Vy = MathF.Sin(ang) * spd;
+            f.Life = Rnd.F(0.55f, 0.95f); f.MaxLife = f.Life;
         }
     }
 
@@ -1655,10 +1675,10 @@ sealed class SnowWorld
             else if (f.IsRocket)
             {
                 f.Life -= dt;
-                f.Vy += Cfg.Gravity * 0.25f * dt;
+                f.Vy += Cfg.Gravity * 0.22f * dt;
                 f.X += f.Vx * dt;
                 f.Y += f.Vy * dt;
-                if (f.Life <= 0 || f.Vy >= -40f)
+                if (f.Life <= 0 || f.Y <= H * 0.055f || f.Vy >= 10f)
                 {
                     if (!IsPointInWindow(f.X, f.Y)) SpawnFireworkBurst(f.X, f.Y, f.R, f.G, f.B);
                     Recycle(i);
@@ -4084,29 +4104,75 @@ unsafe static class Render
         (0.30f, 0.88f, 0.46f), (0.26f, 0.66f, 1.0f), (0.62f, 0.36f, 0.96f),
     };
 
+    static void DrawAuroraCurtain(uint* buf, int bw, int bh, SnowWorld w, float s,
+                                  float baseYRatio, float curtHeightLog, float speed, float phaseOff, float strength)
+    {
+        int xStep = Math.Max(1, (int)MathF.Round(2f * s));
+        float t = w.Time * speed + phaseOff;
+        float baseY = bh * baseYRatio;
+        float hMax = curtHeightLog * s;
+        for (int px = 0; px < bw; px += xStep)
+        {
+            float lx = (px + 0.5f) / s;
+            float spine = baseY
+                + (MathF.Sin(lx * 0.0042f + t * 0.55f) * 34f
+                + MathF.Sin(lx * 0.0105f - t * 0.82f) * 18f
+                + MathF.Cos(lx * 0.0021f + t * 0.30f) * 24f) * s;
+            float fold = MathF.Sin(lx * 0.019f + MathF.Sin(lx * 0.004f + t * 0.45f) * 2.6f - t * 0.72f);
+            float rayFine = MathF.Pow(0.5f + 0.5f * MathF.Sin(lx * 0.068f + fold * 1.9f - t * 1.25f), 2.0f);
+            float swell = 0.28f + 0.72f * MathF.Pow(0.5f + 0.5f * MathF.Sin(lx * 0.0033f - t * 0.42f + phaseOff), 1.5f);
+            float colIntensity = strength * swell * (0.42f + 0.58f * rayFine);
+            float localH = hMax * (0.72f + 0.38f * (0.5f + 0.5f * fold));
+            int yBot = Math.Min(bh - 1, (int)MathF.Floor(spine));
+            int yTop = Math.Max(0, (int)MathF.Ceiling(spine - localH));
+            if (yBot <= yTop) continue;
+            float invH = 1f / MathF.Max(1f, yBot - yTop);
+            for (int py = yTop; py <= yBot; py++)
+            {
+                float u = (yBot - py) * invH; // 0 at bright bottom edge -> 1 fading out at top
+                float vEnv = u < 0.13f ? (u / 0.13f) : MathF.Pow(1f - (u - 0.13f) / 0.87f, 1.75f);
+                float a = colIntensity * vEnv * 0.46f;
+                if (a <= 0.006f) continue;
+
+                // Crisp emerald bottom rim -> luminous cyan/teal -> soft violet/magenta crown
+                float r, g, b;
+                if (u < 0.30f)
+                {
+                    float m = u / 0.30f;
+                    r = 0.16f + 0.02f * m;
+                    g = 1.00f - 0.12f * m;
+                    b = 0.48f + 0.32f * m;
+                }
+                else if (u < 0.66f)
+                {
+                    float m = (u - 0.30f) / 0.36f;
+                    r = 0.18f + 0.42f * m;
+                    g = 0.88f - 0.56f * m;
+                    b = 0.80f + 0.16f * m;
+                }
+                else
+                {
+                    float m = (u - 0.66f) / 0.34f;
+                    r = 0.60f + 0.28f * m;
+                    g = 0.32f - 0.14f * m;
+                    b = 0.96f - 0.24f * m;
+                }
+
+                uint* row = buf + (long)py * bw + px;
+                int xEnd = Math.Min(xStep, bw - px);
+                for (int dx = 0; dx < xEnd; dx++) Blend(row + dx, a, r, g, b);
+            }
+        }
+    }
+
     static void DrawSkyEffects(uint* buf, int bw, int bh, SnowWorld w, float s, SceneKind eff)
     {
-        // Aurora Borealis undulating curtains
+        // Aurora Borealis flowing vertical-ray Northern Lights curtains
         if (eff == SceneKind.Aurora || (eff == SceneKind.Stars && ((int)(w.Time / 45f) % 2 == 1)))
         {
-            float intensity = eff == SceneKind.Aurora ? 1.0f : 0.45f;
-            int bands = 18;
-            float span = bw / (float)bands;
-            for (int i = 0; i <= bands; i++)
-            {
-                float bx = i * span;
-                float wave = MathF.Sin(w.Time * 0.55f + i * 0.42f);
-                float wave2 = MathF.Cos(w.Time * 0.38f + i * 0.27f);
-                float topY = (44f + wave * 22f) * s;
-                float botY = (145f + wave2 * 38f) * s;
-                if (w.IsPointInWindow(bx / s, topY / s, 18f)) continue;
-                float u = (float)i / bands;
-                float r = 0.14f + 0.48f * MathF.Max(0f, MathF.Sin(u * 3.1f + w.Time * 0.25f));
-                float g = 0.88f - 0.25f * u;
-                float b = 0.68f + 0.30f * u;
-                Glow(buf, bw, bh, bx, (topY + botY) * 0.5f, 88f * s, 0.13f * intensity, r, g, b);
-                Line(buf, bw, bh, bx, topY, bx + wave * 16f * s, botY, 34f * s, r, g, b, 0.08f * intensity);
-            }
+            float intensity = eff == SceneKind.Aurora ? 1.0f : 0.48f;
+            DrawAuroraCurtain(buf, bw, bh, w, s, 0.24f, 165f, 0.52f, 0.0f, intensity * 0.82f);
+            DrawAuroraCurtain(buf, bw, bh, w, s, 0.31f, 135f, 0.75f, 2.3f, intensity * 1.00f);
         }
 
         // Crescent moon on night scenes
@@ -5760,12 +5826,12 @@ static unsafe class Program
             SceneKind.Wind => "wind.jpg",
             SceneKind.Sun => "sun.jpg",
             SceneKind.Stars => "stars.jpg",
-            SceneKind.Fireworks => "stars.jpg",
-            SceneKind.Aurora => "stars.jpg",
+            SceneKind.Fireworks => "fireworks.jpg",
+            SceneKind.Aurora => "aurora.jpg",
             SceneKind.Leaves => "leaves.jpg",
             SceneKind.Blossoms => "blossoms.jpg",
             SceneKind.Bubbles => "bubbles.jpg",
-            SceneKind.Confetti => "bubbles.jpg",
+            SceneKind.Confetti => "confetti.jpg",
             SceneKind.Fireflies => "fireflies.jpg",
             _ => null
         };
