@@ -114,6 +114,12 @@ sealed class ToyBall
     public bool Dragging;
 }
 
+struct BuddyShot
+{
+    public float X, Y, Vx, Vy, Age, MaxAge, Size, R, G, B;
+    public int Kind; // 0=snowball, 1=confetti/spark
+}
+
 // MARK: - Snow pile (a height map drawn as a smooth white mound). y grows downwards.
 
 sealed class Pile
@@ -501,7 +507,7 @@ enum CompanionKind
 sealed class Companion
 {
     public CompanionKind Kind;
-    public float X, Y, Vx, Vy, Phase, WaitTimer, Speed, SlideTimer, EmoteCooldown, StepCooldown, DripCooldown;
+    public float X, Y, Vx, Vy, Phase, WaitTimer, Speed, SlideTimer, EmoteCooldown, StepCooldown, DripCooldown, LookUpTimer, ActionTimer, ActionCooldown;
     public int Dir = 1, Variant;
     public long SurfaceId = -2;
     public int SurfaceOrderIndex = -1;
@@ -551,12 +557,14 @@ sealed class SnowWorld
     public readonly List<SplashRipple> Ripples = new();
     public readonly List<Footprint> Footprints = new();
     public readonly List<EmoteBubble> Emotes = new();
+    public readonly List<BuddyShot> Shots = new();
     public readonly ToyBall Ball = new();
     public readonly List<Companion> Buddies = new();
     public bool BuddiesOn = true;
     public bool BuddiesAuto = true;
     public int BuddyCount = 5;       // 0..10 buddies in both Auto and Manual modes
     public int ManualMask = 1;       // bitmask of selected CompanionKind (bits 0..9)
+    public bool BuddyPlayOn = true;
     public bool SkyEffectsOn = true;
     public bool DayTintOn = false;
     public bool ClickBurstOn = true;
@@ -646,6 +654,7 @@ sealed class SnowWorld
         Ripples.Clear();
         Footprints.Clear();
         Emotes.Clear();
+        Shots.Clear();
         for (int i = Flakes.Count - 1; i >= 0; i--) if (Flakes[i].Resting) Recycle(i);
         activeBall = dragBall = null;
     }
@@ -802,31 +811,7 @@ sealed class SnowWorld
                 break;
             case SceneKind.Fireworks:
             {
-                float launchY = (Ground?.TopY ?? H) - 4f;
-                // Spread blasts randomly across the upper-middle sky up to the very top
-                float targetY = Rnd.F(0, 1) < 0.62f ? Rnd.F(H * 0.06f, H * 0.28f) : Rnd.F(H * 0.28f, H * 0.54f);
-                float dist = MathF.Max(80f, launchY - targetY);
-                float gRocket = Cfg.Gravity * 0.22f;
-                float v0 = MathF.Sqrt(2f * gRocket * dist);
-                f.IsRocket = true;
-                f.InFront = false;
-                f.X = Rnd.F(W * 0.08f, W * 0.92f);
-                f.Y = launchY;
-                f.Vx = Rnd.F(-65f, 65f);
-                f.Vy = -v0 * Rnd.F(1.02f, 1.14f);
-                f.Size = Rnd.F(2.5f, 3.8f);
-                f.Alpha = 1.0f;
-                f.Life = (v0 / gRocket) * Rnd.F(0.84f, 0.99f);
-                f.MaxLife = f.Life;
-                int fc = (int)Rnd.F(0, 5);
-                (f.R, f.G, f.B) = fc switch
-                {
-                    0 => (1.0f, 0.36f, 0.42f),
-                    1 => (0.34f, 0.88f, 1.0f),
-                    2 => (1.0f, 0.86f, 0.28f),
-                    3 => (0.78f, 0.48f, 1.0f),
-                    _ => (0.38f, 1.0f, 0.62f),
-                };
+                InitRocket(f, Rnd.F(W * 0.08f, W * 0.92f), (Ground?.TopY ?? H) - 4f);
                 break;
             }
             case SceneKind.Confetti:
@@ -1321,6 +1306,40 @@ sealed class SnowWorld
         }
     }
 
+    void InitRocket(Flake f, float x, float launchY)
+    {
+        float targetY = Rnd.F(0, 1) < 0.62f ? Rnd.F(H * 0.06f, H * 0.28f) : Rnd.F(H * 0.28f, H * 0.54f);
+        float dist = MathF.Max(80f, launchY - targetY);
+        float gRocket = Cfg.Gravity * 0.22f;
+        float v0 = MathF.Sqrt(2f * gRocket * dist);
+        f.Clump = false; f.IsTrail = false; f.IsSplash = false; f.Resting = false; f.RestSurfaceId = -1;
+        f.IsRocket = true; f.IsSpark = false; f.InFront = false; f.Layer = 2; f.Kind = SceneKind.Fireworks;
+        f.X = x; f.Y = launchY;
+        f.Vx = Rnd.F(-65f, 65f);
+        f.Vy = -v0 * Rnd.F(1.02f, 1.14f);
+        f.Size = Rnd.F(2.5f, 3.8f);
+        f.Alpha = 1.0f;
+        f.Life = (v0 / gRocket) * Rnd.F(0.84f, 0.99f);
+        f.MaxLife = f.Life;
+        int fc = (int)Rnd.F(0, 5);
+        (f.R, f.G, f.B) = fc switch
+        {
+            0 => (1.0f, 0.36f, 0.42f),
+            1 => (0.34f, 0.88f, 1.0f),
+            2 => (1.0f, 0.86f, 0.28f),
+            3 => (0.78f, 0.48f, 1.0f),
+            _ => (0.38f, 1.0f, 0.62f),
+        };
+    }
+
+    void LaunchBuddyFirework(float x, float y)
+    {
+        if (Flakes.Count >= Cfg.MaxClumps + Cfg.TargetFlakes + 900) return;
+        var f = Obtain();
+        InitRocket(f, x, y);
+        f.Vx = Rnd.F(-35f, 35f);
+    }
+
     void SpawnEmote(float x, float y, int kind, float r, float g, float b)
     {
         if (!BuddyEmotesOn || Emotes.Count >= 40) return;
@@ -1445,6 +1464,40 @@ sealed class SnowWorld
             fp.Age += dt;
             if (fp.Age >= fp.MaxAge) { Footprints[i] = Footprints[^1]; Footprints.RemoveAt(Footprints.Count - 1); }
             else Footprints[i] = fp;
+        }
+        for (int i = Shots.Count - 1; i >= 0; i--)
+        {
+            var sh = Shots[i];
+            sh.Age += dt;
+            sh.Vy += Cfg.Gravity * (sh.Kind == 1 ? 0.16f : 0.45f) * dt;
+            sh.X += sh.Vx * dt;
+            sh.Y += sh.Vy * dt;
+            bool hit = sh.Age >= sh.MaxAge;
+            if (!hit && sh.Kind == 0 && sh.Age > 0.12f)
+            {
+                foreach (var b in Buddies)
+                {
+                    if (b.IsFlying) continue;
+                    float dx = sh.X - b.X, dy = sh.Y - (b.Y - 12f);
+                    if (dx * dx + dy * dy < 16f * 16f)
+                    {
+                        hit = true;
+                        if (BuddyEmotesOn && b.EmoteCooldown <= 0f)
+                        {
+                            SpawnEmote(b.X, b.Y - 28f, 2, 0.72f, 0.92f, 1.0f);
+                            b.EmoteCooldown = 2.0f;
+                        }
+                        break;
+                    }
+                }
+            }
+            if (hit)
+            {
+                if (sh.Kind == 0) SpawnSplash(sh.X, sh.Y, 0.95f, 0.98f, 1.0f, 2, 9f, addRipple: false);
+                Shots[i] = Shots[^1];
+                Shots.RemoveAt(Shots.Count - 1);
+            }
+            else Shots[i] = sh;
         }
     }
 
@@ -3085,6 +3138,10 @@ sealed class SnowWorld
             if (b.EmoteCooldown > 0) b.EmoteCooldown -= dt;
             if (b.StepCooldown > 0) b.StepCooldown -= dt;
             if (b.DripCooldown > 0) b.DripCooldown -= dt;
+            if (b.LookUpTimer > 0) b.LookUpTimer = MathF.Max(0f, b.LookUpTimer - dt);
+            if (b.ActionTimer > 0) b.ActionTimer = MathF.Max(0f, b.ActionTimer - dt);
+            if (b.ActionCooldown > 0) b.ActionCooldown -= dt;
+            if (!BuddyPlayOn) { b.LookUpTimer = 0f; b.ActionTimer = 0f; }
 
             // Umbrella drips in Rain/Storm
             if (FootprintsOn && b.Kind == CompanionKind.Person && EffectiveScene is SceneKind.Rain or SceneKind.Storm && b.DripCooldown <= 0 && Flakes.Count < Cfg.MaxClumps + Cfg.TargetFlakes + 50)
@@ -3267,6 +3324,99 @@ sealed class SnowWorld
             {
                 b.WaitTimer = Rnd.F(1.2f, 2.4f);
                 if (BuddyEmotesOn && b.EmoteCooldown <= 0f) { SpawnEmote(b.X, b.Y - 26f, 0, 1.0f, 0.52f, 0.28f); b.EmoteCooldown = 4.0f; }
+            }
+
+            // Weather-unique playful companion interactions (toggled via Buddy Play)
+            var eff = EffectiveScene;
+            if (BuddyPlayOn)
+            {
+                // 1. Fireworks: Persons light skyshots while nearby buddies tilt heads upward to watch!
+                if (eff == SceneKind.Fireworks)
+                {
+                    if (b.Kind == CompanionKind.Person && b.ActionCooldown <= 0f && Rnd.F(0, 1) < 0.012f)
+                    {
+                        b.WaitTimer = 1.15f;
+                        b.ActionTimer = 0.85f;
+                        b.ActionCooldown = Rnd.F(3.6f, 6.8f);
+                        b.LookUpTimer = 1.8f;
+                        LaunchBuddyFirework(b.X + b.Dir * 6f, b.Y - 12f);
+                        if (BuddyEmotesOn && b.EmoteCooldown <= 0f) { SpawnEmote(b.X, b.Y - 28f, 2, 1.0f, 0.86f, 0.30f); b.EmoteCooldown = 2.5f; }
+                        for (int j = 0; j < Buddies.Count; j++)
+                        {
+                            var o = Buddies[j];
+                            if (o != b && !o.IsFlying && MathF.Abs(o.X - b.X) < 180f && o.LookUpTimer <= 0f && Rnd.F(0, 1) < 0.72f)
+                            {
+                                o.Dir = b.X > o.X ? 1 : -1;
+                                o.LookUpTimer = Rnd.F(2.0f, 3.8f);
+                                o.WaitTimer = MathF.Max(o.WaitTimer, o.LookUpTimer);
+                                if (BuddyEmotesOn && o.EmoteCooldown <= 0f) { SpawnEmote(o.X, o.Y - 26f, 0, 1.0f, 0.44f, 0.62f); o.EmoteCooldown = 3.0f; }
+                            }
+                        }
+                    }
+                    else if (b.ActionCooldown <= 0f && Rnd.F(0, 1) < 0.008f)
+                    {
+                        b.LookUpTimer = Rnd.F(1.8f, 3.2f);
+                        b.WaitTimer = b.LookUpTimer;
+                        b.ActionCooldown = Rnd.F(4.0f, 7.5f);
+                    }
+                }
+                // 2. Snow: Companions throw playful snowballs at each other!
+                else if (eff == SceneKind.Snow && b.ActionCooldown <= 0f && (b.Kind is CompanionKind.Person or CompanionKind.SnowBuddy or CompanionKind.Fox or CompanionKind.Rabbit) && Shots.Count < 24)
+                {
+                    Companion partner = null;
+                    for (int j = 0; j < Buddies.Count; j++)
+                    {
+                        var o = Buddies[j];
+                        if (o != b && !o.IsFlying && o.SurfaceId == b.SurfaceId && MathF.Abs(o.X - b.X) is >= 38f and <= 165f)
+                        { partner = o; break; }
+                    }
+                    if (partner != null && Rnd.F(0, 1) < 0.025f)
+                    {
+                        int dir = partner.X > b.X ? 1 : -1;
+                        b.Dir = dir; b.WaitTimer = 0.65f; b.ActionTimer = 0.45f; b.ActionCooldown = Rnd.F(2.6f, 5.2f);
+                        float dist = MathF.Abs(partner.X - b.X);
+                        float flight = Math.Clamp(dist / 155f, 0.40f, 0.95f);
+                        float vx = (partner.X - b.X) / flight;
+                        float vy = -0.5f * Cfg.Gravity * 0.45f * flight - 12f;
+                        Shots.Add(new BuddyShot { X = b.X + dir * 6f, Y = b.Y - 14f, Vx = vx, Vy = vy, Age = 0, MaxAge = flight + 0.15f, Size = 3.4f, R = 0.97f, G = 0.99f, B = 1.0f, Kind = 0 });
+                    }
+                }
+                // 3. Rain / Storm: Playfully stomp puddles
+                else if (eff is SceneKind.Rain or SceneKind.Storm && b.ActionCooldown <= 0f && col >= 0 && !surf.Occ[col] && surf.W[col] > 0.25f && Rnd.F(0, 1) < 0.018f)
+                {
+                    b.ActionTimer = 0.40f; b.ActionCooldown = Rnd.F(2.8f, 5.5f);
+                    SpawnSplash(b.X, surf.TopY - surf.W[col], 0.72f, 0.90f, 1.0f, 3, 12f, addRipple: true);
+                }
+                // 4. Stars / Aurora / Fireflies: Stargazing / sky-gazing pose
+                else if (eff is SceneKind.Stars or SceneKind.Aurora or SceneKind.Fireflies && b.ActionCooldown <= 0f && Rnd.F(0, 1) < 0.008f)
+                {
+                    b.LookUpTimer = Rnd.F(2.2f, 4.0f);
+                    b.WaitTimer = b.LookUpTimer;
+                    b.ActionCooldown = Rnd.F(5.0f, 9.0f);
+                    if (BuddyEmotesOn && b.EmoteCooldown <= 0f) { SpawnEmote(b.X, b.Y - 26f, 2, 0.62f, 0.94f, 1.0f); b.EmoteCooldown = 4.0f; }
+                }
+                // 5. Leaves / Wind / Blossoms: Bat swirling leaves/petals upward
+                else if (eff is SceneKind.Leaves or SceneKind.Wind or SceneKind.Blossoms && b.ActionCooldown <= 0f && Rnd.F(0, 1) < 0.015f)
+                {
+                    b.ActionTimer = 0.45f; b.ActionCooldown = Rnd.F(3.0f, 5.5f);
+                    bool pink = eff == SceneKind.Blossoms;
+                    if (col >= 0 && !surf.Occ[col] && surf.L[col] > 0.4f) surf.L[col] = MathF.Max(0, surf.L[col] - 0.35f);
+                    for (int k = 0; k < 3 && Flakes.Count < Cfg.MaxClumps + Cfg.TargetFlakes + 50; k++)
+                        SpawnSweptLeaf(b.X + b.Dir * 5f, b.Y - 4f, b.Dir * Rnd.F(28f, 65f), -Rnd.F(45f, 95f), pink, b.SurfaceId);
+                }
+                // 6. Confetti / Bubbles / Sun: Toss party pops / bubbles / sun sparkles
+                else if (eff is SceneKind.Confetti or SceneKind.Bubbles or SceneKind.Sun && b.ActionCooldown <= 0f && Shots.Count < 32 && Rnd.F(0, 1) < 0.014f)
+                {
+                    b.WaitTimer = 0.55f; b.ActionTimer = 0.55f; b.ActionCooldown = Rnd.F(3.2f, 6.2f);
+                    for (int k = 0; k < 4; k++)
+                    {
+                        float cr = eff == SceneKind.Sun ? 1.0f : (eff == SceneKind.Bubbles ? 0.52f : Rnd.F(0.3f, 1f));
+                        float cg = eff == SceneKind.Sun ? 0.88f : (eff == SceneKind.Bubbles ? 0.90f : Rnd.F(0.3f, 1f));
+                        float cb = eff == SceneKind.Sun ? 0.32f : 1.0f;
+                        Shots.Add(new BuddyShot { X = b.X, Y = b.Y - 14f, Vx = Rnd.F(-45f, 45f), Vy = -Rnd.F(70f, 130f), Age = 0, MaxAge = Rnd.F(0.55f, 0.95f), Size = 2.4f, R = cr, G = cg, B = cb, Kind = 1 });
+                    }
+                    if (BuddyEmotesOn && b.EmoteCooldown <= 0f) { SpawnEmote(b.X, b.Y - 26f, eff == SceneKind.Sun ? 1 : 2, 1.0f, 0.86f, 0.32f); b.EmoteCooldown = 3.0f; }
+                }
             }
 
             // Companion meetup emote when passing another buddy
@@ -4100,7 +4250,24 @@ unsafe static class Render
         if (w.ToyBallOn) DrawToyBall(buf, bw, bh, w, s);
         if (w.CraneOn) Crane(buf, bw, bh, w, s);
         if (w.BuddiesOn) DrawBuddies(buf, bw, bh, w, s, flying: false);
+        DrawShots(buf, bw, bh, w, s);
         if (w.BuddyEmotesOn) DrawEmotes(buf, bw, bh, w, s);
+    }
+
+    static void DrawShots(uint* buf, int bw, int bh, SnowWorld w, float s)
+    {
+        for (int i = 0; i < w.Shots.Count; i++)
+        {
+            var sh = w.Shots[i];
+            float a = Math.Clamp(1f - (sh.Age / MathF.Max(0.1f, sh.MaxAge)) * 0.45f, 0f, 1f);
+            if (sh.Kind == 0)
+                Circle(buf, bw, bh, sh.X * s, sh.Y * s, sh.Size * s, sh.R, sh.G, sh.B, a);
+            else
+            {
+                Glow(buf, bw, bh, sh.X * s, sh.Y * s, sh.Size * 2.2f * s, a * 0.55f, sh.R, sh.G, sh.B);
+                Circle(buf, bw, bh, sh.X * s, sh.Y * s, sh.Size * s, sh.R, sh.G, sh.B, a);
+            }
+        }
     }
 
     static void DrawAuroraCurtain(uint* buf, int bw, int bh, SnowWorld w, float s,
@@ -4391,14 +4558,16 @@ unsafe static class Render
             }
             bool perched = b.Kind == CompanionKind.Bird && b.WaitTimer > 0 && b.SurfaceId != -1;
             DrawCompanion(buf, bw, bh, b.Kind, b.Variant, b.Dir, b.Phase, b.WaitTimer, b.SlideTimer, perched,
-                          b.R, b.G, b.B, b.AccentR, b.AccentG, b.AccentB, eff, w.Time, s, b.X * s, b.Y * s, w.BuddyHatsOn);
+                          b.R, b.G, b.B, b.AccentR, b.AccentG, b.AccentB, eff, w.Time, s, b.X * s, b.Y * s, w.BuddyHatsOn,
+                          b.LookUpTimer > 0f, b.ActionTimer > 0f);
             clipCount = 0;
         }
     }
 
     public static void DrawCompanion(uint* buf, int bw, int bh, CompanionKind kind, int variant, int d, float phase,
                                      float waitTimer, float slideTimer, bool perched, float r, float g, float bl,
-                                     float ar, float ag, float ab, SceneKind eff, float t, float s, float cx, float cy, bool hatOn = false)
+                                     float ar, float ag, float ab, SceneKind eff, float t, float s, float cx, float cy,
+                                     bool hatOn = false, bool lookUp = false, bool actionOn = false)
     {
         bool moving = waitTimer <= 0f;
         float stride = moving ? MathF.Sin(phase) : 0f;
@@ -4441,26 +4610,27 @@ unsafe static class Render
                     Line(buf, bw, bh, cx, cy - 18.0f * s - bob * 0.5f, cx + sway, cy - 14.8f * s - bob * 0.5f, 2.1f * s, ar, ag, ab);
                 }
 
-                // Head & facial detail
-                float headY = cy - 21.8f * s - bob * 0.5f;
-                Circle(buf, bw, bh, cx, headY, 3.8f * s, 0.96f, 0.80f, 0.68f);
-                Circle(buf, bw, bh, cx + d * 1.8f * s, headY + 0.9f * s, 1.0f * s, 0.96f, 0.60f, 0.56f, 0.55f);
+                // Head & facial detail (head & gaze tilt slightly upward when watching skyshots/aurora)
+                float headY = cy - (lookUp ? 22.3f : 21.8f) * s - bob * 0.5f;
+                float hx0 = cx - (lookUp ? d * 0.5f : 0f) * s;
+                Circle(buf, bw, bh, hx0, headY, 3.8f * s, 0.96f, 0.80f, 0.68f);
+                Circle(buf, bw, bh, hx0 + d * 1.8f * s, headY + (lookUp ? 0.3f : 0.9f) * s, 1.0f * s, 0.96f, 0.60f, 0.56f, 0.55f);
                 if (snowy)
                 {
-                    RoundRect(buf, bw, bh, cx, headY - 2.4f * s, 4.0f * s, 2.1f * s, 1.6f * s, 0, cx, cy, ar, ag, ab);
-                    Line(buf, bw, bh, cx - 3.4f * s, headY - 1.2f * s, cx + 3.4f * s, headY - 1.2f * s, 1.4f * s, 0.98f, 0.98f, 1.0f);
-                    Circle(buf, bw, bh, cx, headY - 4.8f * s, 1.4f * s, 0.98f, 0.98f, 1.0f);
+                    RoundRect(buf, bw, bh, hx0, headY - 2.4f * s, 4.0f * s, 2.1f * s, 1.6f * s, 0, hx0, cy, ar, ag, ab);
+                    Line(buf, bw, bh, hx0 - 3.4f * s, headY - 1.2f * s, hx0 + 3.4f * s, headY - 1.2f * s, 1.4f * s, 0.98f, 0.98f, 1.0f);
+                    Circle(buf, bw, bh, hx0, headY - 4.8f * s, 1.4f * s, 0.98f, 0.98f, 1.0f);
                 }
                 else
                 {
-                    RoundRect(buf, bw, bh, cx - d * 0.4f * s, headY - 2.4f * s, 3.6f * s, 1.4f * s, 1.0f * s, 0, cx, cy, 0.18f, 0.14f, 0.12f);
+                    RoundRect(buf, bw, bh, hx0 - d * 0.4f * s, headY - 2.4f * s, 3.6f * s, 1.4f * s, 1.0f * s, 0, hx0, cy, 0.18f, 0.14f, 0.12f);
                 }
                 if (sunny)
-                    Line(buf, bw, bh, cx + d * 0.2f * s, headY - 0.3f * s, cx + d * 3.4f * s, headY - 0.3f * s, 1.6f * s, 0.08f, 0.09f, 0.12f);
+                    Line(buf, bw, bh, hx0 + d * 0.2f * s, headY - (lookUp ? 1.1f : 0.3f) * s, hx0 + d * 3.4f * s, headY - (lookUp ? 1.5f : 0.3f) * s, 1.6f * s, 0.08f, 0.09f, 0.12f);
                 else
-                    Circle(buf, bw, bh, cx + d * 1.7f * s, headY - 0.4f * s, 0.75f * s, 0.12f, 0.12f, 0.16f);
+                    Circle(buf, bw, bh, hx0 + d * 1.7f * s, headY - (lookUp ? 1.3f : 0.4f) * s, 0.75f * s, 0.12f, 0.12f, 0.16f);
 
-                // Props: Detailed Umbrella in Rain/Storm, Glowing Lantern in Stars/Fireflies, swinging arm otherwise
+                // Props: Umbrella in Rain/Storm, Raised/Held Lantern in Night, Sparkler in Fireworks action, or swinging arm
                 if (rainy)
                 {
                     float hx = cx + d * 3.6f * s, hy = cy - 14.5f * s - bob * 0.5f;
@@ -4476,9 +4646,17 @@ unsafe static class Render
                     Line(buf, bw, bh, hx - 5.5f * s, topY + 4.4f * s, hx, topY - 0.8f * s, 0.8f * s, 0.96f, 0.98f, 1.0f, 0.45f);
                     Line(buf, bw, bh, hx + 5.5f * s, topY + 4.4f * s, hx, topY - 0.8f * s, 0.8f * s, 0.96f, 0.98f, 1.0f, 0.45f);
                 }
-                else if (night)
+                else if (actionOn && eff == SceneKind.Fireworks)
                 {
-                    float lx = cx + d * 6.8f * s, ly = cy - 11.2f * s - bob * 0.5f;
+                    float sx = cx + d * 7.2f * s, sy = cy - 19.5f * s;
+                    Line(buf, bw, bh, cx + d * 1.5f * s, cy - 15.0f * s, sx, sy, 1.5f * s, cr, cg, cb);
+                    float sp = 0.7f + 0.3f * MathF.Sin(t * 24f);
+                    Glow(buf, bw, bh, sx, sy, 8.5f * s * sp, 0.82f, 1.0f, 0.82f, 0.28f);
+                    Circle(buf, bw, bh, sx, sy, 1.8f * s, 1.0f, 0.96f, 0.82f);
+                }
+                else if (night || eff == SceneKind.Aurora)
+                {
+                    float lx = cx + d * 6.8f * s, ly = cy - (lookUp ? 17.0f : 11.2f) * s - bob * 0.5f;
                     Line(buf, bw, bh, cx + d * 1.5f * s, cy - 15.0f * s - bob * 0.5f, lx, ly - 3.2f * s, 1.5f * s, cr, cg, cb);
                     Glow(buf, bw, bh, lx, ly, 11.0f * s, 0.58f, 1.0f, 0.82f, 0.32f);
                     RoundRect(buf, bw, bh, lx, ly - 2.6f * s, 2.2f * s, 0.8f * s, 0.5f * s, 0, lx, ly, 0.22f, 0.24f, 0.30f);
@@ -4487,7 +4665,7 @@ unsafe static class Render
                 }
                 else
                 {
-                    Line(buf, bw, bh, cx, cy - 15.5f * s - bob * 0.5f, cx - stride * 4.0f * s, cy - 10.8f * s, 1.6f * s, cr, cg, cb);
+                    Line(buf, bw, bh, cx, cy - 15.5f * s - bob * 0.5f, cx - stride * 4.0f * s, cy - (actionOn ? 18.0f : 10.8f) * s, 1.6f * s, cr, cg, cb);
                 }
                 break;
             }
@@ -5343,6 +5521,8 @@ static unsafe class Program
     static IntPtr frameTimer;
     static bool sceneWallpaperOn = true;
     static SceneKind lastWallpaperScene = (SceneKind)(-1);
+    static int lastWallpaperVar = -1;
+    static readonly int[] wpVariants = new int[16];
     static string origWallpaper = "";
     static bool wallpaperChangedByApp;
     static readonly object wpLock = new();
@@ -5408,6 +5588,7 @@ static unsafe class Program
         multiMonitorOn = Setting("multiMon");
         soundOn = Setting("cozySound");
         liveWeatherOn = Setting("liveWeather");
+        for (int wi = 0; wi < wpVariants.Length; wi++) wpVariants[wi] = Math.Clamp(SettingInt($"wpVar_{wi}", 0), 0, 9);
         if (multiMonitorOn) ApplyOverlayBounds(resizeWorld: false);
         UpdateTimerResolution();
         InitWallpaperState();
@@ -5440,6 +5621,7 @@ static unsafe class Program
             BuddyEmotesOn = SettingDefaultTrue("buddyEmotes"),
             ToyBallOn = SettingDefaultTrue("toyBall"),
             BuddyHatsOn = Setting("buddyHats"),
+            BuddyPlayOn = SettingDefaultTrue("buddyPlay"),
             SnowballsOn = SettingDefaultTrue("snowballs"),
             WindowShakeOn = SettingDefaultTrue("winShake"),
             MouseTrailMode = Math.Clamp(savedTrail, 0, 3),
@@ -5859,25 +6041,26 @@ static unsafe class Program
 
     // MARK: Settings (a tiny key=value file in %APPDATA%\WinterIsComing)
 
-    static string ResolveWallpaperPath(SceneKind eff)
+    static string WallpaperBaseName(SceneKind eff) => eff switch
     {
-        string file = eff switch
-        {
-            SceneKind.Snow => "snow.jpg",
-            SceneKind.Rain => "rain.jpg",
-            SceneKind.Storm => "storm.jpg",
-            SceneKind.Wind => "wind.jpg",
-            SceneKind.Sun => "sun.jpg",
-            SceneKind.Stars => "stars.jpg",
-            SceneKind.Fireworks => "fireworks.jpg",
-            SceneKind.Aurora => "aurora.jpg",
-            SceneKind.Leaves => "leaves.jpg",
-            SceneKind.Blossoms => "blossoms.jpg",
-            SceneKind.Bubbles => "bubbles.jpg",
-            SceneKind.Confetti => "confetti.jpg",
-            SceneKind.Fireflies => "fireflies.jpg",
-            _ => null
-        };
+        SceneKind.Snow => "snow",
+        SceneKind.Rain => "rain",
+        SceneKind.Storm => "storm",
+        SceneKind.Wind => "wind",
+        SceneKind.Sun => "sun",
+        SceneKind.Stars => "stars",
+        SceneKind.Fireworks => "fireworks",
+        SceneKind.Aurora => "aurora",
+        SceneKind.Leaves => "leaves",
+        SceneKind.Blossoms => "blossoms",
+        SceneKind.Bubbles => "bubbles",
+        SceneKind.Confetti => "confetti",
+        SceneKind.Fireflies => "fireflies",
+        _ => null
+    };
+
+    static string ResolveWallpaperFile(string file)
+    {
         if (file == null) return null;
         string exeDir = Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
         string p1 = Path.Combine(exeDir, "wallpapers", file);
@@ -5910,6 +6093,30 @@ static unsafe class Program
         }
         catch { }
         return File.Exists(p3) ? p3 : (File.Exists(p4) ? p4 : null);
+    }
+
+    static string ResolveWallpaperPath(SceneKind eff)
+    {
+        string baseName = WallpaperBaseName(eff);
+        if (baseName == null) return null;
+        int idx = Math.Clamp(wpVariants[(int)eff], 0, 9);
+        if (idx > 0)
+        {
+            string vPath = ResolveWallpaperFile($"{baseName}_{idx + 1}.jpg");
+            if (vPath != null) return vPath;
+        }
+        return ResolveWallpaperFile(baseName + ".jpg");
+    }
+
+    static void CycleWallpaper(int delta)
+    {
+        var eff = world.EffectiveScene;
+        if (WallpaperBaseName(eff) == null) return;
+        int idx = (wpVariants[(int)eff] + delta + 10) % 10;
+        wpVariants[(int)eff] = idx;
+        SaveSettingRaw($"wpVar_{(int)eff}", idx.ToString());
+        if (!sceneWallpaperOn) { sceneWallpaperOn = true; SaveSetting("sceneWallpaper", true); }
+        SyncSceneWallpaper(force: true);
     }
 
     static void InitWallpaperState()
@@ -5967,8 +6174,10 @@ static unsafe class Program
     static void SyncSceneWallpaper(bool force = false)
     {
         var eff = world.EffectiveScene;
-        if (!force && eff == lastWallpaperScene) return;
+        int curVar = (int)eff >= 0 && (int)eff < wpVariants.Length ? wpVariants[(int)eff] : 0;
+        if (!force && eff == lastWallpaperScene && curVar == lastWallpaperVar) return;
         lastWallpaperScene = eff;
+        lastWallpaperVar = curVar;
 
         if (!sceneWallpaperOn || eff == SceneKind.Off)
         {
@@ -6056,6 +6265,8 @@ static unsafe class Program
         settings["buddyEmotes"] = world.BuddyEmotesOn ? "1" : "0";
         settings["toyBall"] = world.ToyBallOn ? "1" : "0";
         settings["buddyHats"] = world.BuddyHatsOn ? "1" : "0";
+        settings["buddyPlay"] = world.BuddyPlayOn ? "1" : "0";
+        for (int wi = 0; wi < wpVariants.Length; wi++) settings[$"wpVar_{wi}"] = wpVariants[wi].ToString();
         settings["amount"] = Cfg.TargetFlakes.ToString();
         settings["dimmer"] = world.DimmerOn ? "1" : "0";
         settings["dimLevel"] = dimIdx.ToString();
@@ -6098,6 +6309,8 @@ static unsafe class Program
         world.BuddyEmotesOn = true;
         world.ToyBallOn = true;
         world.BuddyHatsOn = false;
+        world.BuddyPlayOn = true;
+        Array.Clear(wpVariants);
         Cfg.TargetFlakes = 260;
         world.DimmerOn = false;
         world.DimmerStrength = 0.35f;
@@ -6543,35 +6756,60 @@ static unsafe class Program
                 () => { world.LightsOn = !world.LightsOn; SaveSetting("fairyLights", world.LightsOn); });
 
             float mw2 = (PopLogicalW - 30f) / 2f;
-            DrawMiniToggle(b, 12f, 278f, mw2, 34f, "sky_fx", "Sky Effects", world.SkyEffectsOn, () =>
+            DrawMiniToggle(b, 12f, 276f, mw2, 32f, "sky_fx", "Sky Effects", world.SkyEffectsOn, () =>
             {
                 world.SkyEffectsOn = !world.SkyEffectsOn;
                 SaveSetting("skyEffects", world.SkyEffectsOn);
             });
-            DrawMiniToggle(b, 18f + mw2, 278f, mw2, 34f, "day_tint", "Golden Hour Tint", world.DayTintOn, () =>
+            DrawMiniToggle(b, 18f + mw2, 276f, mw2, 32f, "day_tint", "Golden Hour Tint", world.DayTintOn, () =>
             {
                 world.DayTintOn = !world.DayTintOn;
                 SaveSetting("dayTint", world.DayTintOn);
             });
 
-            AddText(12f, 320f, PopLogicalW - 24f, 16f, "WINDOW LOOK", GdiColor(170, 172, 188), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            // 10-Wallpaper Switcher for active weather + 4K Wallpaper toggle
+            var effSc = world.EffectiveScene;
+            bool hasWp = WallpaperBaseName(effSc) != null;
+            int curWp = hasWp ? wpVariants[(int)effSc] + 1 : 0;
+            float leftW = 240f, rightW = PopLogicalW - 24f - leftW - 6f;
+            DrawCard(b, 12f, 314f, 32f, 32f, 8, false, "wp_prev");
+            AddText(12f, 314f, 32f, 32f, "<", GdiColor(232, 234, 246), fontSemi);
+            if (hasWp) popHits.Add((12f, 314f, 32f, 32f, "wp_prev", () => CycleWallpaper(-1)));
+
+            DrawCard(b, 48f, 314f, leftW - 72f, 32f, 8, sceneWallpaperOn && hasWp, "wp_next_lbl");
+            AddText(48f, 314f, leftW - 72f, 32f, hasWp ? $"Wallpaper  {curWp} / 10  (Next)" : "No Wallpaper (Off)",
+                    sceneWallpaperOn && hasWp ? GdiColor(255, 255, 255) : GdiColor(175, 177, 194), fontSmall);
+            if (hasWp) popHits.Add((48f, 314f, leftW - 72f, 32f, "wp_next_lbl", () => CycleWallpaper(1)));
+
+            DrawCard(b, 12f + leftW - 32f, 314f, 32f, 32f, 8, false, "wp_next");
+            AddText(12f + leftW - 32f, 314f, 32f, 32f, ">", GdiColor(232, 234, 246), fontSemi);
+            if (hasWp) popHits.Add((12f + leftW - 32f, 314f, 32f, 32f, "wp_next", () => CycleWallpaper(1)));
+
+            DrawMiniToggle(b, 18f + leftW, 314f, rightW, 32f, "sc_wp", "4K WP", sceneWallpaperOn, () =>
+            {
+                sceneWallpaperOn = !sceneWallpaperOn;
+                SaveSetting("sceneWallpaper", sceneWallpaperOn);
+                SyncSceneWallpaper(force: true);
+            });
+
+            AddText(12f, 353f, PopLogicalW - 24f, 15f, "WINDOW LOOK", GdiColor(170, 172, 188), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             string[] looks = { "None", "Rainbow", "Flashlight", "Glow frame", "Icicles", "Frost" };
             float lw3 = (PopLogicalW - 36f) / 3f;
             for (int i = 0; i < looks.Length; i++)
             {
                 int row = i / 3, col = i % 3;
-                float x = 12f + col * (lw3 + 6f), y = 340f + row * 34f;
+                float x = 12f + col * (lw3 + 6f), y = 371f + row * 32f;
                 bool act = (int)world.WinLook == i;
                 string lid = $"lk_{i}";
-                DrawCard(b, x, y, lw3, 29f, 8, act, lid);
-                AddText(x, y, lw3, 29f, looks[i], act ? GdiColor(255, 255, 255) : GdiColor(210, 212, 226), fontSmall);
+                DrawCard(b, x, y, lw3, 28f, 8, act, lid);
+                AddText(x, y, lw3, 28f, looks[i], act ? GdiColor(255, 255, 255) : GdiColor(210, 212, 226), fontSmall);
                 int cap = i;
-                popHits.Add((x, y, lw3, 29f, lid, () => { world.WinLook = (WindowLook)cap; SaveSettingRaw("winLook", cap.ToString()); }));
+                popHits.Add((x, y, lw3, 28f, lid, () => { world.WinLook = (WindowLook)cap; SaveSettingRaw("winLook", cap.ToString()); }));
             }
 
-            DrawCard(b, 12f, 416f, PopLogicalW - 24f, 36f, 10, false, "sc_cel");
-            AddText(12f, 416f, PopLogicalW - 24f, 36f, "Launch Celebration Fireworks Burst", GdiColor(246, 224, 152), fontSemi);
-            popHits.Add((12f, 416f, PopLogicalW - 24f, 36f, "sc_cel", () => world.TriggerCelebration()));
+            DrawCard(b, 12f, 441f, PopLogicalW - 24f, 36f, 10, false, "sc_cel");
+            AddText(12f, 441f, PopLogicalW - 24f, 36f, "Launch Celebration Fireworks Burst", GdiColor(246, 224, 152), fontSemi);
+            popHits.Add((12f, 441f, PopLogicalW - 24f, 36f, "sc_cel", () => world.TriggerCelebration()));
         }
         else if (activeTab == 1) // Effects
         {
@@ -6812,24 +7050,29 @@ static unsafe class Program
                 }));
             }
 
-            float mw3 = (PopLogicalW - 34f) / 3f;
-            DrawMiniToggle(b, 12f, 368f, mw3, 32f, "b_em", "Emotes", world.BuddyEmotesOn, () =>
+            float bmw2 = (PopLogicalW - 30f) / 2f;
+            DrawMiniToggle(b, 12f, 366f, bmw2, 31f, "b_play", "Weather Play (Games)", world.BuddyPlayOn, () =>
+            {
+                world.BuddyPlayOn = !world.BuddyPlayOn;
+                SaveSetting("buddyPlay", world.BuddyPlayOn);
+            });
+            DrawMiniToggle(b, 18f + bmw2, 366f, bmw2, 31f, "b_em", "Emotes", world.BuddyEmotesOn, () =>
             {
                 world.BuddyEmotesOn = !world.BuddyEmotesOn;
                 SaveSetting("buddyEmotes", world.BuddyEmotesOn);
             });
-            DrawMiniToggle(b, 17f + mw3, 368f, mw3, 32f, "b_ball", "Toy Ball", world.ToyBallOn, () =>
+            DrawMiniToggle(b, 12f, 401f, bmw2, 31f, "b_ball", "Toy Ball", world.ToyBallOn, () =>
             {
                 world.ToyBallOn = !world.ToyBallOn;
                 SaveSetting("toyBall", world.ToyBallOn);
             });
-            DrawMiniToggle(b, 22f + mw3 * 2, 368f, mw3, 32f, "b_hats", "Hats", world.BuddyHatsOn, () =>
+            DrawMiniToggle(b, 18f + bmw2, 401f, bmw2, 31f, "b_hats", "Festive Hats", world.BuddyHatsOn, () =>
             {
                 world.BuddyHatsOn = !world.BuddyHatsOn;
                 SaveSetting("buddyHats", world.BuddyHatsOn);
             });
 
-            AddText(12f, 408f, PopLogicalW - 24f, 24f,
+            AddText(12f, 438f, PopLogicalW - 24f, 24f,
                     !world.BuddiesOn ? "Companions are off" : (world.BuddiesAuto ? world.BuddyAutoSummary : $"Manual ({world.BuddyCount}): Drag buddies & Toy Ball!"),
                     GdiColor(156, 158, 178), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         }
