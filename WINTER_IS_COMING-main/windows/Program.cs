@@ -695,7 +695,7 @@ sealed class SnowWorld
         SceneKind.Fireflies => Math.Min(55, Cfg.TargetFlakes / 4),
         SceneKind.Bubbles => Math.Min(45, Cfg.TargetFlakes / 5),
         SceneKind.Sun => Math.Min(80, Cfg.TargetFlakes / 3),
-        SceneKind.Fireworks => 10,
+        SceneKind.Fireworks => Cfg.TargetFlakes <= 120 ? 14 : (Cfg.TargetFlakes >= 500 ? 38 : 24),
         SceneKind.Confetti => Math.Min(160, Cfg.TargetFlakes * 2 / 3),
         SceneKind.Leaves or SceneKind.Blossoms => Math.Min(130, Cfg.TargetFlakes / 2),
         _ => Cfg.TargetFlakes,
@@ -1291,7 +1291,8 @@ sealed class SnowWorld
         if (Ripples.Count < 140)
             Ripples.Add(new SplashRipple { X = x, Y = y, Age = 0, MaxAge = 0.52f, MaxR = 40f, R = r, G = g, B = b });
         int n = 28;
-        for (int k = 0; k < n && Flakes.Count < Cfg.MaxClumps + Cfg.TargetFlakes + 120; k++)
+        int sparkCap = Cfg.MaxClumps + Cfg.TargetFlakes + 900;
+        for (int k = 0; k < n && Flakes.Count < sparkCap; k++)
         {
             float ang = k * (2f * MathF.PI / n) + Rnd.F(-0.12f, 0.12f);
             float spd = Rnd.F(95f, 235f);
@@ -1305,7 +1306,7 @@ sealed class SnowWorld
             f.Life = Rnd.F(0.70f, 1.25f); f.MaxLife = f.Life;
         }
         int inner = 12;
-        for (int k = 0; k < inner && Flakes.Count < Cfg.MaxClumps + Cfg.TargetFlakes + 120; k++)
+        for (int k = 0; k < inner && Flakes.Count < sparkCap; k++)
         {
             float ang = k * (2f * MathF.PI / inner) + Rnd.F(-0.20f, 0.20f);
             float spd = Rnd.F(35f, 88f);
@@ -1891,7 +1892,7 @@ sealed class SnowWorld
                 SpawnFlake(eff == SceneKind.Fireworks ? null : Rnd.F(-20f, MathF.Max(40f, H * 0.92f)));
             return;
         }
-        int maxPerFrame = eff is SceneKind.Rain or SceneKind.Storm ? Math.Max(24, target / 6) : (eff == SceneKind.Fireworks ? 1 : 12);
+        int maxPerFrame = eff is SceneKind.Rain or SceneKind.Storm ? Math.Max(24, target / 6) : (eff == SceneKind.Fireworks ? (target >= 30 ? 3 : 2) : 12);
         int deficit = Math.Min(maxPerFrame, Math.Max(0, target - normal));
         for (int k = 0; k < deficit; k++) SpawnFlake(scatterAcrossScreen ? Rnd.F(10, H - 30) : null);
     }
