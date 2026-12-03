@@ -570,8 +570,6 @@ sealed class SnowWorld
     public float CelebrationTimer;
     public float SleighX = -120f, NextSleighAt = 18f;
     public float CometTimer = 14f, CometX, CometY, CometVx, CometVy, CometLife;
-    public float RainbowTimer;
-    SceneKind prevRainbowScene = SceneKind.Snow;
     SceneKind lastBuddyScene = (SceneKind)(-1);
     bool lastBuddyAuto;
     int lastBuddyCount = -1, lastManualMask = -1;
@@ -1334,10 +1332,6 @@ sealed class SnowWorld
         MouseX = mx; MouseY = my;
         if (StormFlash > 0) StormFlash = MathF.Max(0, StormFlash - dt * 2.6f);
         if (CelebrationTimer > 0) CelebrationTimer = MathF.Max(0, CelebrationTimer - dt);
-        if (RainbowTimer > 0) RainbowTimer = MathF.Max(0, RainbowTimer - dt);
-        if ((prevRainbowScene is SceneKind.Rain or SceneKind.Storm) && EffectiveScene is not (SceneKind.Rain or SceneKind.Storm or SceneKind.Off))
-            RainbowTimer = 18f;
-        prevRainbowScene = EffectiveScene;
 
         // Sky easter eggs: Santa sleigh in Snow, glowing Comet in Stars/Aurora
         if (SkyEffectsOn && EffectiveScene == SceneKind.Snow)
@@ -2202,14 +2196,24 @@ sealed class SnowWorld
         }
         activeBall = b;
 
-        // Move the ball to the mouse, staying on the surface
+        // Move the ball with the mouse; on window tops, rolling past either edge tips it off so it falls down
         float lo = p.MinX + b.R, hi = p.MinX + p.Width - b.R;
         float newX = lo < hi ? Math.Clamp(mx, lo, hi) : b.X;
         float moved = newX - b.X;
-        if (MathF.Abs(moved) <= 0.01f) return;
         float oldX = b.X;
-        Roll(b, p, newX);
-        Push(b, oldX, moved > 0 ? 1 : -1, p);
+        if (MathF.Abs(moved) > 0.01f)
+        {
+            Roll(b, p, newX);
+            Push(b, oldX, moved > 0 ? 1 : -1, p);
+        }
+        if (p != Ground && (lo >= hi || (b.X <= lo + 2f && mx < lo - 3f) || (b.X >= hi - 2f && mx > hi + 3f) || mx < p.MinX - 1f || mx > p.MinX + p.Width + 1f))
+        {
+            int dir = mx < (p.MinX + p.Width * 0.5f) ? -1 : 1;
+            Push(b, b.X, dir, p);
+            b.X = dir < 0 ? p.MinX - b.R * 0.35f : p.MinX + p.Width + b.R * 0.35f;
+            b.Drop(dir * 120f, -35f);
+            activeBall = null;
+        }
     }
 
     /// Roll a ball to newX: it picks up snow from the columns it passes over and grows
@@ -4098,12 +4102,6 @@ unsafe static class Render
         if (w.BuddyEmotesOn) DrawEmotes(buf, bw, bh, w, s);
     }
 
-    static readonly (float r, float g, float b)[] RainbowCols =
-    {
-        (1.0f, 0.28f, 0.28f), (1.0f, 0.62f, 0.20f), (1.0f, 0.92f, 0.24f),
-        (0.30f, 0.88f, 0.46f), (0.26f, 0.66f, 1.0f), (0.62f, 0.36f, 0.96f),
-    };
-
     static void DrawAuroraCurtain(uint* buf, int bw, int bh, SnowWorld w, float s,
                                   float baseYRatio, float curtHeightLog, float speed, float phaseOff, float strength)
     {
@@ -4265,28 +4263,6 @@ unsafe static class Render
                 DrawCloud(buf, bw, bh, cx, cy, sc, s,
                           Math.Min(1f, rTop), Math.Min(1f, gTop), Math.Min(1f, bTop),
                           Math.Min(1f, rBot), Math.Min(1f, gBot), Math.Min(1f, bBot), ca, c + 1);
-            }
-        }
-
-        // Post-rain shimmering rainbow
-        if (w.RainbowTimer > 0.01f)
-        {
-            float fade = Math.Clamp(w.RainbowTimer / 4f, 0f, 1f) * 0.24f;
-            float cx = bw * 0.50f, cy = bh * 0.52f;
-            float baseR = MathF.Min(bw, bh) * 0.42f;
-            for (int c = 0; c < RainbowCols.Length; c++)
-            {
-                var (cr, cg, cb) = RainbowCols[c];
-                float rad = baseR - c * 4.2f * s;
-                for (int k = 0; k < 28; k++)
-                {
-                    float a0 = MathF.PI + k * (MathF.PI / 28f);
-                    float a1 = MathF.PI + (k + 1) * (MathF.PI / 28f);
-                    float x0 = cx + MathF.Cos(a0) * rad, y0 = cy + MathF.Sin(a0) * rad * 0.68f;
-                    float x1 = cx + MathF.Cos(a1) * rad, y1 = cy + MathF.Sin(a1) * rad * 0.68f;
-                    if (!w.IsPointInWindow(x0 / s, y0 / s, 6f))
-                        Line(buf, bw, bh, x0, y0, x1, y1, 4.5f * s, cr, cg, cb, fade);
-                }
             }
         }
 
