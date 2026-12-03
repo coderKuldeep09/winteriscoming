@@ -100,7 +100,7 @@ sealed class Pile
     public readonly float Width, BaseMaxH;
     public float MaxH, WaterMaxH;
     public readonly float[] H, Caps;          // current snow height / max snow height per column
-    public readonly float[] W, WaterCaps;     // current water puddle height / max water height
+    public readonly float[] W, Wv, WaterCaps; // current water puddle height / edge flow / max water height
     public readonly float[] L, LeafCaps;      // current autumn leaf / blossom petal drift height
     public readonly bool[] Occ;               // column hidden behind a window in front
     public bool Dirty, WaterDirty, LeafDirty, LeafIsPink;
@@ -110,7 +110,7 @@ sealed class Pile
         MinX = minX; TopY = topY; Width = width; BaseMaxH = maxH;
         int n = Math.Max(1, (int)MathF.Ceiling(width / Cfg.ColW));
         H = new float[n]; Caps = new float[n];
-        W = new float[n]; WaterCaps = new float[n];
+        W = new float[n]; Wv = new float[n]; WaterCaps = new float[n];
         L = new float[n]; LeafCaps = new float[n];
         Occ = new bool[n];
         ApplyLayerScale(layerScale);
@@ -196,22 +196,54 @@ sealed class Pile
         Dirty = moved;
     }
 
-    // Water levels out flat into thin puddles
-    public void RelaxWater()
+    // Water dynamically flows into emptied gaps and levels out while conserving remaining volume
+    public void RelaxWater(float dt)
     {
-        if (!WaterDirty) return;
+        if (!WaterDirty || Count < 2) { WaterDirty = false; return; }
+        int steps = Math.Clamp((int)MathF.Round(dt * 360f), 2, 12);
         bool moved = false;
-        for (int i = 0; i < Count - 1; i++)
+        int last = Count - 2;
+        for (int s = 0; s < steps; s++)
         {
-            if (Occ[i] || Occ[i + 1]) continue;
-            float d = W[i] - W[i + 1];
-            if (MathF.Abs(d) > 0.08f)
+            bool fwd = (s & 1) == 0;
+            bool stepActive = false;
+            for (int k = 0; k <= last; k++)
             {
-                float m = d * 0.42f;
-                W[i] = Math.Clamp(W[i] - m, 0, WaterCaps[i]);
-                W[i + 1] = Math.Clamp(W[i + 1] + m, 0, WaterCaps[i + 1]);
-                if (MathF.Abs(m) > 0.008f) moved = true;
+                int i = fwd ? k : last - k;
+                if (Occ[i] || Occ[i + 1]) { Wv[i] = 0f; continue; }
+                float d = W[i] - W[i + 1];
+                float v = Wv[i] * 0.84f + d * 0.24f;
+                float m = v * 0.45f + d * 0.18f;
+                if (m > 0f)
+                {
+                    float room = MathF.Max(0f, WaterCaps[i + 1] - W[i + 1]);
+                    float maxM = MathF.Min(W[i], room);
+                    if (m > maxM) { m = maxM; v *= 0.4f; }
+                }
+                else if (m < 0f)
+                {
+                    float room = MathF.Max(0f, WaterCaps[i] - W[i]);
+                    float maxM = MathF.Min(W[i + 1], room);
+                    if (-m > maxM) { m = -maxM; v *= 0.4f; }
+                }
+                Wv[i] = v;
+                if (MathF.Abs(m) > 0.0005f)
+                {
+                    W[i] -= m;
+                    W[i + 1] += m;
+                    stepActive = true;
+                }
+                else if (MathF.Abs(d) > 0.004f || MathF.Abs(v) > 0.002f)
+                {
+                    stepActive = true;
+                }
+                else
+                {
+                    Wv[i] = 0f;
+                }
             }
+            if (stepActive) moved = true;
+            else break;
         }
         WaterDirty = moved;
     }
@@ -266,7 +298,7 @@ sealed class Pile
         for (int i = 0; i < Count; i++) if (L[i] > 0) L[i] = MathF.Max(0, L[i] - amount);
     }
 
-    public void Clear() { Array.Clear(H); Array.Clear(W); Array.Clear(L); Dirty = true; WaterDirty = true; LeafDirty = true; }
+    public void Clear() { Array.Clear(H); Array.Clear(W); Array.Clear(Wv); Array.Clear(L); Dirty = true; WaterDirty = true; LeafDirty = true; }
 }
 
 record struct Win(long Id, float L, float T, float R, float B)
@@ -901,17 +933,18 @@ sealed class SnowWorld
         for (int c = c0; c <= c1; c++)
         {
             if (p.Occ[c]) continue;
-            if (p.W[c] > 0.15f)
+            if (p.W[c] > 0.05f)
             {
-                float takenW = p.W[c] * 0.78f;
-                p.W[c] -= takenW;
-                if (p.W[c] < 0.10f) p.W[c] = 0;
-                p.WaterDirty = true;
-                if (waterSplashed < sp.wBursts && Rnd.F(0, 1) < sp.wProb)
+                bool hadSplash = p.W[c] > 0.15f;
+                if (hadSplash && waterSplashed < sp.wBursts && Rnd.F(0, 1) < sp.wProb)
                 {
                     SpawnWaterSwipe(p.ColX(c), p.TopY - p.W[c], vx, vy, sp.wDrops, addRipple: waterSplashed == 0);
                     waterSplashed++;
                 }
+                p.W[c] = 0f;
+                p.Wv[c] = 0f;
+                if (c > 0) p.Wv[c - 1] = 0f;
+                p.WaterDirty = true;
             }
             if (p.L[c] > 0.20f)
             {
@@ -1083,6 +1116,8 @@ sealed class SnowWorld
             pollAcc = 0;
         }
         StepFlakes(dt);
+        foreach (var p in Piles.Values) p.RelaxWater(dt);
+        Ground.RelaxWater(dt);
         if (dragBall != null) StepDrag(dragBall, dt, mx, my);
         else if (!CraneDragging)
         {
@@ -1158,9 +1193,8 @@ sealed class SnowWorld
         Order = wins;
 
         ComputeOcclusion();
-        foreach (var p in Piles.Values) { p.Relax(); p.RelaxWater(); p.RelaxLeaves(); }
+        foreach (var p in Piles.Values) { p.Relax(); p.RelaxLeaves(); }
         Ground.Relax();
-        Ground.RelaxWater();
         Ground.RelaxLeaves();
     }
 
@@ -2080,17 +2114,17 @@ sealed class SnowWorld
             for (int c = c0; c <= c1; c++)
             {
                 if (p.Occ[c]) continue;
-                if (p.W[c] > 0.12f)
+                if (p.W[c] > 0.08f)
                 {
-                    float takenW = p.W[c] * 0.85f;
-                    p.W[c] -= takenW;
-                    if (p.W[c] < 0.08f) p.W[c] = 0;
-                    p.WaterDirty = true;
-                    if (waterSplashed < maxW && Rnd.F(0, 1) < sp.wProb)
+                    if (p.W[c] > 0.12f && waterSplashed < maxW && Rnd.F(0, 1) < sp.wProb)
                     {
                         SpawnWaterSwipe(newBlade + Crane.Dir * 2f, p.TopY - p.W[c], Crane.Dir * 115f, -35f, sp.wDrops, addRipple: waterSplashed == 0);
                         waterSplashed++;
                     }
+                    p.W[c] = 0f;
+                    p.Wv[c] = 0f;
+                    if (c > 0) p.Wv[c - 1] = 0f;
+                    p.WaterDirty = true;
                 }
                 if (p.L[c] > 0.1f)
                 {
