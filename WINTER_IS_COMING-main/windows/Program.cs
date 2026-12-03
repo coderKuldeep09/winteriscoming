@@ -468,6 +468,24 @@ sealed class SnowCrane
     }
 }
 
+// MARK: - Weather-reactive living companions
+
+enum CompanionKind
+{
+    Person = 0, Cat = 1, Dog = 2, Bird = 3, Penguin = 4,
+    Rabbit = 5, Fox = 6, Duck = 7, Butterfly = 8, SnowBuddy = 9
+}
+
+sealed class Companion
+{
+    public CompanionKind Kind;
+    public float X, Y, Vx, Vy, Phase, WaitTimer, Speed;
+    public int Dir = 1, Variant;
+    public float R, G, B, AccentR, AccentG, AccentB;
+    public float RippleCooldown;
+    public bool IsFlying => Kind is CompanionKind.Bird or CompanionKind.Butterfly;
+}
+
 // MARK: - The snow world (all coordinates in logical pixels, y down)
 
 sealed class SnowWorld
@@ -493,6 +511,13 @@ sealed class SnowWorld
     public readonly List<Snowball> Balls = new();
     public readonly Dictionary<long, LightString> Lights = new();
     public readonly List<SplashRipple> Ripples = new();
+    public readonly List<Companion> Buddies = new();
+    public bool BuddiesOn = true;
+    public bool BuddiesAuto = true;
+    public CompanionKind ManualBuddy = CompanionKind.Person;
+    SceneKind lastBuddyScene = (SceneKind)(-1);
+    bool lastBuddyAuto;
+    CompanionKind lastManualBuddy;
     public bool LightsOn;
     public SceneKind Scene = SceneKind.Snow;
     public WindowLook WinLook = WindowLook.None;
@@ -1144,6 +1169,7 @@ sealed class SnowWorld
         StepBalls(dt);
         if (CraneDragging) StepCraneDrag(dt, mx, my);
         else if (CraneOn) StepCrane(dt);
+        StepBuddies(dt);
         UpdateLights();
     }
 
@@ -2305,6 +2331,207 @@ sealed class SnowWorld
             Crane.EdgePause = 0.25f;
         }
     }
+
+    // MARK: Weather Companions (10 living buddies reacting automatically to each weather scene)
+
+    static (CompanionKind kind, int variant)[] CastForScene(SceneKind eff) => eff switch
+    {
+        SceneKind.Storm => new[] { (CompanionKind.Person, 0), (CompanionKind.Person, 1), (CompanionKind.Duck, 0), (CompanionKind.Cat, 0) },
+        SceneKind.Rain => new[] { (CompanionKind.Person, 0), (CompanionKind.Person, 1), (CompanionKind.Duck, 0), (CompanionKind.Cat, 1) },
+        SceneKind.Snow => new[] { (CompanionKind.Person, 0), (CompanionKind.Person, 1), (CompanionKind.Penguin, 0), (CompanionKind.SnowBuddy, 0), (CompanionKind.Dog, 0) },
+        SceneKind.Sun => new[] { (CompanionKind.Person, 0), (CompanionKind.Dog, 0), (CompanionKind.Bird, 0), (CompanionKind.Bird, 1), (CompanionKind.Butterfly, 0) },
+        SceneKind.Wind => new[] { (CompanionKind.Person, 0), (CompanionKind.Fox, 0), (CompanionKind.Bird, 0), (CompanionKind.Bird, 1) },
+        SceneKind.Stars => new[] { (CompanionKind.Person, 0), (CompanionKind.Bird, 0), (CompanionKind.Cat, 1), (CompanionKind.Fox, 0) },
+        SceneKind.Leaves => new[] { (CompanionKind.Person, 0), (CompanionKind.Fox, 0), (CompanionKind.Rabbit, 0), (CompanionKind.Bird, 0) },
+        SceneKind.Blossoms => new[] { (CompanionKind.Person, 0), (CompanionKind.Rabbit, 0), (CompanionKind.Butterfly, 0), (CompanionKind.Butterfly, 1), (CompanionKind.Bird, 0) },
+        SceneKind.Bubbles => new[] { (CompanionKind.Person, 0), (CompanionKind.Dog, 0), (CompanionKind.Cat, 0), (CompanionKind.Butterfly, 0) },
+        SceneKind.Fireflies => new[] { (CompanionKind.Person, 0), (CompanionKind.Fox, 0), (CompanionKind.Butterfly, 0), (CompanionKind.Bird, 0) },
+        _ => new[] { (CompanionKind.Cat, 0), (CompanionKind.Dog, 0) },
+    };
+
+    public string BuddyAutoSummary => EffectiveScene switch
+    {
+        SceneKind.Storm => "Auto (Storm): 2 Umbrella People, Duck & Cat",
+        SceneKind.Rain => "Auto (Rain): 2 Umbrella People, Duck & Cat",
+        SceneKind.Snow => "Auto (Snow): 2 Jacket People, Penguin, Snow Kid & Dog",
+        SceneKind.Sun => "Auto (Sun): Shades Person, Dog, 2 Birds & Butterfly",
+        SceneKind.Wind => "Auto (Wind): Scarf Person, Fox & 2 Birds",
+        SceneKind.Stars => "Auto (Stars): Lantern Person, Owl, Cat & Fox",
+        SceneKind.Leaves => "Auto (Leaves): Sweater Person, Fox, Rabbit & Bird",
+        SceneKind.Blossoms => "Auto (Blossoms): Person, Rabbit, 2 Butterflies & Bird",
+        SceneKind.Bubbles => "Auto (Bubbles): Person, Dog, Cat & Butterfly",
+        SceneKind.Fireflies => "Auto (Fireflies): Lantern Person, Fox, Butterfly & Bird",
+        _ => "Auto (Calm): Cat & Dog strolling",
+    };
+
+    static Companion CreateCompanion(CompanionKind kind, int variant, float x, float y)
+    {
+        var c = new Companion
+        {
+            Kind = kind,
+            Variant = variant,
+            X = x,
+            Y = y,
+            Dir = Rnd.F(0, 1) < 0.5f ? 1 : -1,
+            Phase = Rnd.F(0, 6.28f),
+        };
+        switch (kind)
+        {
+            case CompanionKind.Person:
+                c.Speed = Rnd.F(30f, 44f);
+                (c.R, c.G, c.B) = variant == 0 ? (0.90f, 0.24f, 0.26f) : (0.18f, 0.56f, 0.94f);
+                (c.AccentR, c.AccentG, c.AccentB) = variant == 0 ? (0.98f, 0.78f, 0.16f) : (0.16f, 0.80f, 0.72f);
+                break;
+            case CompanionKind.Cat:
+                c.Speed = Rnd.F(34f, 48f);
+                (c.R, c.G, c.B) = variant == 0 ? (0.95f, 0.62f, 0.22f) : (0.34f, 0.36f, 0.44f);
+                (c.AccentR, c.AccentG, c.AccentB) = (0.98f, 0.92f, 0.86f);
+                break;
+            case CompanionKind.Dog:
+                c.Speed = Rnd.F(42f, 58f);
+                (c.R, c.G, c.B) = (0.76f, 0.50f, 0.26f);
+                (c.AccentR, c.AccentG, c.AccentB) = (0.92f, 0.22f, 0.24f);
+                break;
+            case CompanionKind.Bird:
+                c.Speed = Rnd.F(68f, 96f);
+                (c.R, c.G, c.B) = variant == 0 ? (0.28f, 0.68f, 0.96f) : (0.94f, 0.44f, 0.26f);
+                (c.AccentR, c.AccentG, c.AccentB) = (0.98f, 0.82f, 0.24f);
+                break;
+            case CompanionKind.Penguin:
+                c.Speed = Rnd.F(26f, 36f);
+                (c.R, c.G, c.B) = (0.16f, 0.19f, 0.26f);
+                (c.AccentR, c.AccentG, c.AccentB) = (0.98f, 0.58f, 0.12f);
+                break;
+            case CompanionKind.Rabbit:
+                c.Speed = Rnd.F(40f, 54f);
+                (c.R, c.G, c.B) = (0.94f, 0.93f, 0.96f);
+                (c.AccentR, c.AccentG, c.AccentB) = (0.98f, 0.62f, 0.72f);
+                break;
+            case CompanionKind.Fox:
+                c.Speed = Rnd.F(46f, 62f);
+                (c.R, c.G, c.B) = (0.92f, 0.40f, 0.14f);
+                (c.AccentR, c.AccentG, c.AccentB) = (0.98f, 0.96f, 0.92f);
+                break;
+            case CompanionKind.Duck:
+                c.Speed = Rnd.F(28f, 40f);
+                (c.R, c.G, c.B) = (0.98f, 0.80f, 0.18f);
+                (c.AccentR, c.AccentG, c.AccentB) = (0.96f, 0.48f, 0.12f);
+                break;
+            case CompanionKind.Butterfly:
+                c.Speed = Rnd.F(36f, 54f);
+                (c.R, c.G, c.B) = variant == 0 ? (0.98f, 0.52f, 0.86f) : (0.38f, 0.86f, 0.98f);
+                (c.AccentR, c.AccentG, c.AccentB) = (0.98f, 0.90f, 0.34f);
+                break;
+            default: // SnowBuddy
+                c.Speed = Rnd.F(26f, 36f);
+                (c.R, c.G, c.B) = (0.96f, 0.98f, 1.0f);
+                (c.AccentR, c.AccentG, c.AccentB) = (0.90f, 0.22f, 0.26f);
+                break;
+        }
+        return c;
+    }
+
+    void SyncBuddies()
+    {
+        var eff = EffectiveScene;
+        if (eff == lastBuddyScene && BuddiesAuto == lastBuddyAuto && ManualBuddy == lastManualBuddy) return;
+        lastBuddyScene = eff;
+        lastBuddyAuto = BuddiesAuto;
+        lastManualBuddy = ManualBuddy;
+
+        var desired = BuddiesAuto
+            ? CastForScene(eff)
+            : new[] { (ManualBuddy, 0), (ManualBuddy, 1) };
+
+        float groundY = Ground?.TopY ?? H;
+        var next = new List<Companion>(desired.Length);
+        var used = new bool[Buddies.Count];
+
+        for (int i = 0; i < desired.Length; i++)
+        {
+            var (dk, dv) = desired[i];
+            int match = -1;
+            for (int j = 0; j < Buddies.Count; j++)
+            {
+                if (!used[j] && Buddies[j].Kind == dk && Buddies[j].Variant == dv) { match = j; break; }
+            }
+            if (match >= 0)
+            {
+                used[match] = true;
+                next.Add(Buddies[match]);
+            }
+            else
+            {
+                float sx = W * (0.15f + 0.70f * ((i + 0.5f) / Math.Max(1, desired.Length))) + Rnd.F(-45f, 45f);
+                sx = Math.Clamp(sx, 40f, MathF.Max(40f, W - 40f));
+                float sy = dk is CompanionKind.Bird or CompanionKind.Butterfly
+                    ? Rnd.F(55f, MathF.Max(80f, groundY - 60f))
+                    : groundY;
+                next.Add(CreateCompanion(dk, dv, sx, sy));
+            }
+        }
+        Buddies.Clear();
+        Buddies.AddRange(next);
+    }
+
+    void StepBuddies(float dt)
+    {
+        if (!BuddiesOn) { Buddies.Clear(); lastBuddyScene = (SceneKind)(-1); return; }
+        SyncBuddies();
+
+        float groundY = Ground?.TopY ?? H;
+        float minX = 34f, maxX = MathF.Max(minX, W - 34f);
+
+        for (int i = 0; i < Buddies.Count; i++)
+        {
+            var b = Buddies[i];
+            if (b.RippleCooldown > 0) b.RippleCooldown -= dt;
+
+            if (b.IsFlying)
+            {
+                float speedScale = EffectiveScene == SceneKind.Wind ? 1.3f : 1.0f;
+                b.Phase += dt * (b.Kind == CompanionKind.Butterfly ? 9.5f : 7.5f);
+                b.X += b.Dir * b.Speed * speedScale * dt;
+                b.Y += MathF.Sin(b.Phase * 0.35f + i) * 28f * dt;
+                float maxFlyY = Math.Max(70f, groundY - 45f);
+                if (b.Y < 45f) b.Y = 45f;
+                if (b.Y > maxFlyY) b.Y = maxFlyY;
+                if (b.X <= minX) { b.X = minX; b.Dir = 1; }
+                else if (b.X >= maxX) { b.X = maxX; b.Dir = -1; }
+                if (IsPointInWindow(b.X + b.Dir * 24f, b.Y))
+                {
+                    if (!IsPointInWindow(b.X - b.Dir * 24f, b.Y)) b.Dir = -b.Dir;
+                    else b.Y = MathF.Max(45f, b.Y - 45f * dt);
+                }
+            }
+            else
+            {
+                b.Y = groundY;
+                if (b.WaitTimer > 0)
+                {
+                    b.WaitTimer -= dt;
+                    if (b.WaitTimer <= 0 && Rnd.F(0, 1) < 0.45f) b.Dir = -b.Dir;
+                    continue;
+                }
+                b.Phase += dt * (b.Kind == CompanionKind.Rabbit ? 8.0f : 6.2f);
+                float spd = b.Speed * (EffectiveScene == SceneKind.Storm && b.Kind == CompanionKind.Cat ? 1.35f : 1.0f);
+                b.X += b.Dir * spd * dt;
+                if (b.X <= minX) { b.X = minX; b.Dir = 1; b.WaitTimer = Rnd.F(0.4f, 1.4f); }
+                else if (b.X >= maxX) { b.X = maxX; b.Dir = -1; b.WaitTimer = Rnd.F(0.4f, 1.4f); }
+                else if (Rnd.F(0, 1) < 0.0045f) b.WaitTimer = Rnd.F(0.6f, 2.0f);
+
+                if (b.Kind == CompanionKind.Duck && Ground != null && b.RippleCooldown <= 0 && Ripples.Count < 140)
+                {
+                    int col = Ground.Col(b.X);
+                    if (col >= 0 && !Ground.Occ[col] && Ground.W[col] > 0.25f)
+                    {
+                        Ripples.Add(new SplashRipple { X = b.X, Y = groundY - Ground.W[col], Age = 0, MaxAge = 0.38f, MaxR = 11f, R = 0.72f, G = 0.92f, B = 1.0f });
+                        b.RippleCooldown = 0.35f;
+                    }
+                }
+            }
+        }
+    }
 }
 
 // MARK: - Software renderer into a premultiplied BGRA buffer
@@ -3018,6 +3245,7 @@ unsafe static class Render
 
         DrawParticles(buf, bw, bh, w, s, foreground: false);
         DrawParticles(buf, bw, bh, w, s, foreground: true);
+        if (w.BuddiesOn) DrawBuddies(buf, bw, bh, w, s, flying: true);
         MaskOpenWindows(buf, bw, bh, w, s);
         DrawWindowBorders(buf, bw, bh, w, s);
         foreach (var p in w.Piles.Values) Pile(buf, bw, bh, p, w.Time, s);
@@ -3030,6 +3258,235 @@ unsafe static class Render
         drawOrder.Sort((a, b) => a.Dragging != b.Dragging ? (a.Dragging ? 1 : -1) : b.Y.CompareTo(a.Y));
         foreach (var b in drawOrder) Ball(buf, bw, bh, b, s);
         if (w.CraneOn) Crane(buf, bw, bh, w, s);
+        if (w.BuddiesOn) DrawBuddies(buf, bw, bh, w, s, flying: false);
+    }
+
+    static void DrawBuddies(uint* buf, int bw, int bh, SnowWorld w, float s, bool flying)
+    {
+        var eff = w.EffectiveScene;
+        if (!flying)
+        {
+            clipBuf = buf; clipBw = bw; clipScale = s; clipWins = w.Order;
+            clipCount = !w.GroundIsTaskbar ? w.Order.Count : 0;
+        }
+        for (int i = 0; i < w.Buddies.Count; i++)
+        {
+            var b = w.Buddies[i];
+            if (b.IsFlying != flying) continue;
+            if (flying && w.IsPointInWindow(b.X, b.Y, 12f)) continue;
+            DrawCompanion(buf, bw, bh, b.Kind, b.Variant, b.Dir, b.Phase, b.WaitTimer,
+                          b.R, b.G, b.B, b.AccentR, b.AccentG, b.AccentB, eff, w.Time, s, b.X * s, b.Y * s);
+        }
+        clipCount = 0;
+    }
+
+    public static void DrawCompanion(uint* buf, int bw, int bh, CompanionKind kind, int variant, int d, float phase,
+                                     float waitTimer, float r, float g, float bl, float ar, float ag, float ab,
+                                     SceneKind eff, float t, float s, float cx, float cy)
+    {
+        bool moving = waitTimer <= 0f;
+        float stride = moving ? MathF.Sin(phase) : 0f;
+        float bob = moving ? MathF.Abs(MathF.Sin(phase)) * 1.6f * s : 0f;
+        bool rainy = eff is SceneKind.Rain or SceneKind.Storm;
+        bool snowy = eff == SceneKind.Snow;
+        bool sunny = eff == SceneKind.Sun;
+        bool windy = eff == SceneKind.Wind;
+        bool night = eff is SceneKind.Stars or SceneKind.Fireflies;
+
+        switch (kind)
+        {
+            case CompanionKind.Person:
+            {
+                // Legs walking
+                float hipY = cy - 9.0f * s - bob * 0.5f;
+                Line(buf, bw, bh, cx, hipY, cx + stride * 4.2f * s, cy - 1.0f * s, 2.2f * s, 0.16f, 0.19f, 0.26f);
+                Line(buf, bw, bh, cx, hipY, cx - stride * 4.2f * s, cy - 1.0f * s, 2.2f * s, 0.14f, 0.16f, 0.22f);
+                // Outfit torso (raincoat in rain/storm, puffy winter jacket in snow, bright tee in sun)
+                float cr = rainy ? ar : (snowy ? r : (sunny ? 0.98f : r));
+                float cg = rainy ? ag : (snowy ? g : (sunny ? 0.68f : g));
+                float cb = rainy ? ab : (snowy ? bl : (sunny ? 0.16f : bl));
+                float coatW = snowy ? 4.4f * s : 3.6f * s;
+                RoundRect(buf, bw, bh, cx, cy - 13.5f * s - bob * 0.5f, coatW, 5.2f * s, 2.4f * s, 0, cx, cy, cr, cg, cb);
+                // Winter scarf in snow or wind
+                if (snowy || windy)
+                {
+                    float sway = windy ? -d * (5.5f + 2.0f * MathF.Sin(t * 9f)) * s : -d * 3.8f * s;
+                    Line(buf, bw, bh, cx - 2.2f * s, cy - 18.0f * s - bob, cx + 2.2f * s, cy - 18.0f * s - bob, 2.2f * s, ar, ag, ab);
+                    Line(buf, bw, bh, cx, cy - 18.0f * s - bob, cx + sway, cy - 15.2f * s - bob, 2.0f * s, ar, ag, ab);
+                }
+                // Head
+                float headY = cy - 21.5f * s - bob * 0.5f;
+                Circle(buf, bw, bh, cx, headY, 3.6f * s, 0.96f, 0.80f, 0.68f);
+                // Hat / Hair / Sunglasses
+                if (snowy)
+                {
+                    RoundRect(buf, bw, bh, cx, headY - 2.4f * s, 3.8f * s, 2.0f * s, 1.6f * s, 0, cx, cy, ar, ag, ab);
+                    Circle(buf, bw, bh, cx, headY - 4.6f * s, 1.3f * s, 0.98f, 0.98f, 1.0f);
+                }
+                else
+                {
+                    RoundRect(buf, bw, bh, cx - d * 0.4f * s, headY - 2.3f * s, 3.4f * s, 1.3f * s, 1.0f * s, 0, cx, cy, 0.18f, 0.14f, 0.12f);
+                }
+                if (sunny)
+                    Line(buf, bw, bh, cx + d * 0.2f * s, headY - 0.3f * s, cx + d * 3.2f * s, headY - 0.3f * s, 1.5f * s, 0.08f, 0.09f, 0.12f);
+                else
+                    Circle(buf, bw, bh, cx + d * 1.6f * s, headY - 0.4f * s, 0.7f * s, 0.12f, 0.12f, 0.16f);
+
+                // Props: Umbrella in Rain/Storm, Glowing Lantern in Stars/Fireflies, swinging arm otherwise
+                if (rainy)
+                {
+                    float hx = cx + d * 3.5f * s, hy = cy - 14.5f * s - bob * 0.5f;
+                    float topY = cy - 29.5f * s - bob * 0.5f;
+                    Line(buf, bw, bh, cx, cy - 15.0f * s - bob * 0.5f, hx, hy, 1.5f * s, cr, cg, cb);
+                    Line(buf, bw, bh, hx, hy + 1.5f * s, hx, topY, 1.3f * s, 0.30f, 0.32f, 0.38f);
+                    // Umbrella dome
+                    RoundRect(buf, bw, bh, hx, topY + 2.2f * s, 11.2f * s, 3.2f * s, 3.0f * s, 0, hx, topY, r, g, bl);
+                    RoundRect(buf, bw, bh, hx, topY + 0.6f * s, 8.2f * s, 2.2f * s, 2.0f * s, 0, hx, topY, MathF.Min(1f, r + 0.12f), MathF.Min(1f, g + 0.12f), MathF.Min(1f, bl + 0.12f));
+                }
+                else if (night)
+                {
+                    float lx = cx + d * 6.5f * s, ly = cy - 11.5f * s - bob * 0.5f;
+                    Line(buf, bw, bh, cx + d * 1.5f * s, cy - 15.0f * s - bob * 0.5f, lx, ly - 2.2f * s, 1.4f * s, cr, cg, cb);
+                    Glow(buf, bw, bh, lx, ly, 9.5f * s, 0.55f, 1.0f, 0.82f, 0.34f);
+                    RoundRect(buf, bw, bh, lx, ly, 1.8f * s, 2.4f * s, 0.8f * s, 0, lx, ly, 1.0f, 0.88f, 0.42f);
+                }
+                else
+                {
+                    Line(buf, bw, bh, cx, cy - 15.5f * s - bob * 0.5f, cx - stride * 3.8f * s, cy - 11.0f * s, 1.6f * s, cr, cg, cb);
+                }
+                break;
+            }
+            case CompanionKind.Cat:
+            {
+                float bodyY = cy - 6.2f * s - bob * 0.5f;
+                // Legs
+                Line(buf, bw, bh, cx - 4.5f * s, bodyY + 1.5f * s, cx - 4.5f * s - stride * 2.5f * s, cy - 0.8f * s, 1.6f * s, r, g, bl);
+                Line(buf, bw, bh, cx + 4.5f * s, bodyY + 1.5f * s, cx + 4.5f * s + stride * 2.5f * s, cy - 0.8f * s, 1.6f * s, r, g, bl);
+                // Tail waving
+                float tailSway = MathF.Sin(t * 4.5f + phase) * 3.0f * s;
+                Line(buf, bw, bh, cx - d * 6.5f * s, bodyY - 0.5f * s, cx - d * 11.0f * s, bodyY - 6.5f * s + tailSway, 1.8f * s, r, g, bl);
+                // Body & head
+                RoundRect(buf, bw, bh, cx, bodyY, 7.0f * s, 3.3f * s, 2.8f * s, 0, cx, cy, r, g, bl);
+                float hx = cx + d * 6.2f * s, hy = bodyY - 3.8f * s;
+                Circle(buf, bw, bh, hx, hy, 3.6f * s, r, g, bl);
+                Triangle(buf, bw, bh, hx - 2.6f * s, hy - 2.2f * s, hx - 1.2f * s, hy - 5.8f * s, hx + 0.2f * s, hy - 2.2f * s, r, g, bl);
+                Triangle(buf, bw, bh, hx + 0.2f * s, hy - 2.2f * s, hx + 1.8f * s, hy - 5.8f * s, hx + 2.8f * s, hy - 2.2f * s, r, g, bl);
+                Circle(buf, bw, bh, hx + d * 1.4f * s, hy - 0.5f * s, 0.8f * s, night ? 0.62f : 0.14f, night ? 0.98f : 0.16f, night ? 0.40f : 0.18f);
+                if (snowy || rainy)
+                    Line(buf, bw, bh, hx - 2.2f * s, hy + 2.6f * s, hx + 2.2f * s, hy + 2.6f * s, 1.8f * s, rainy ? 0.22f : 0.90f, rainy ? 0.72f : 0.22f, rainy ? 0.96f : 0.24f);
+                break;
+            }
+            case CompanionKind.Dog:
+            {
+                float bodyY = cy - 7.5f * s - bob * 0.7f;
+                Line(buf, bw, bh, cx - 5.5f * s, bodyY + 2.0f * s, cx - 5.5f * s - stride * 3.2f * s, cy - 0.8f * s, 2.0f * s, r, g, bl);
+                Line(buf, bw, bh, cx + 5.5f * s, bodyY + 2.0f * s, cx + 5.5f * s + stride * 3.2f * s, cy - 0.8f * s, 2.0f * s, r, g, bl);
+                float wag = MathF.Sin(t * 11f + phase) * 2.4f * s;
+                Line(buf, bw, bh, cx - d * 7.5f * s, bodyY - 1.0f * s, cx - d * 11.2f * s, bodyY - 5.2f * s + wag, 2.0f * s, r, g, bl);
+                RoundRect(buf, bw, bh, cx, bodyY, 8.2f * s, 3.8f * s, 3.0f * s, 0, cx, cy, snowy ? ar : r, snowy ? ag : g, snowy ? ab : bl);
+                float hx = cx + d * 7.2f * s, hy = bodyY - 4.0f * s;
+                Circle(buf, bw, bh, hx, hy, 4.0f * s, r, g, bl);
+                RoundRect(buf, bw, bh, hx - d * 1.4f * s, hy + 0.8f * s, 1.6f * s, 2.8f * s, 1.2f * s, 0, hx, hy, r * 0.72f, g * 0.72f, bl * 0.72f);
+                Circle(buf, bw, bh, hx + d * 3.6f * s, hy - 0.3f * s, 1.1f * s, 0.12f, 0.12f, 0.14f);
+                Circle(buf, bw, bh, hx + d * 1.6f * s, hy - 1.2f * s, 0.8f * s, 0.10f, 0.10f, 0.12f);
+                break;
+            }
+            case CompanionKind.Bird:
+            {
+                bool owl = eff == SceneKind.Stars;
+                float flap = MathF.Sin(phase) * 6.5f * s;
+                float br = owl ? 0.56f : r, bg2 = owl ? 0.44f : g, bb = owl ? 0.34f : bl;
+                RoundRect(buf, bw, bh, cx, cy, 6.2f * s, 3.4f * s, 3.0f * s, 0, cx, cy, br, bg2, bb);
+                Circle(buf, bw, bh, cx + d * 5.2f * s, cy - 1.5f * s, 3.0f * s, br, bg2, bb);
+                // Flapping wing
+                Line(buf, bw, bh, cx - d * 1.5f * s, cy - 0.5f * s, cx - d * 4.5f * s, cy - 4.5f * s + flap, 2.6f * s, br * 0.85f, bg2 * 0.85f, bb * 0.85f);
+                // Tail & beak
+                Line(buf, bw, bh, cx - d * 5.8f * s, cy, cx - d * 10.2f * s, cy - 1.5f * s, 2.0f * s, br * 0.75f, bg2 * 0.75f, bb * 0.75f);
+                Triangle(buf, bw, bh, cx + d * 7.6f * s, cy - 2.0f * s, cx + d * 10.8f * s, cy - 1.2f * s, cx + d * 7.6f * s, cy - 0.2f * s, ar, ag, ab);
+                Circle(buf, bw, bh, cx + d * 6.0f * s, cy - 2.2f * s, owl ? 1.2f * s : 0.75f * s, owl ? 1.0f : 0.10f, owl ? 0.88f : 0.10f, owl ? 0.25f : 0.12f);
+                break;
+            }
+            case CompanionKind.Penguin:
+            {
+                float waddle = moving ? MathF.Sin(phase) * 0.14f : 0f;
+                float bodyY = cy - 9.2f * s - bob * 0.4f;
+                Circle(buf, bw, bh, cx - 2.2f * s, cy - 1.2f * s, 1.8f * s, ar, ag, ab);
+                Circle(buf, bw, bh, cx + 2.2f * s, cy - 1.2f * s, 1.8f * s, ar, ag, ab);
+                RoundRect(buf, bw, bh, cx, bodyY, 5.2f * s, 7.6f * s, 4.6f * s, waddle, cx, bodyY, r, g, bl);
+                RoundRect(buf, bw, bh, cx + d * 1.2f * s, bodyY + 0.6f * s, 3.2f * s, 5.6f * s, 3.0f * s, waddle, cx, bodyY, 0.96f, 0.97f, 0.99f);
+                Circle(buf, bw, bh, cx + d * 0.6f * s, cy - 17.5f * s - bob * 0.4f, 4.0f * s, r, g, bl);
+                Triangle(buf, bw, bh, cx + d * 3.8f * s, cy - 17.8f * s, cx + d * 7.2f * s, cy - 16.8f * s, cx + d * 3.8f * s, cy - 15.8f * s, ar, ag, ab);
+                Circle(buf, bw, bh, cx + d * 2.2f * s, cy - 18.2f * s, 0.8f * s, 0.98f, 0.98f, 1.0f);
+                if (snowy) Line(buf, bw, bh, cx - 3.5f * s, cy - 13.8f * s, cx + 3.5f * s, cy - 13.8f * s, 2.0f * s, 0.92f, 0.22f, 0.26f);
+                break;
+            }
+            case CompanionKind.Rabbit:
+            {
+                float hop = moving ? MathF.Abs(MathF.Sin(phase)) * 5.5f * s : 0f;
+                float bodyY = cy - 5.2f * s - hop;
+                // Cotton tail
+                Circle(buf, bw, bh, cx - d * 5.6f * s, bodyY + 0.5f * s, 2.2f * s, 1.0f, 1.0f, 1.0f);
+                RoundRect(buf, bw, bh, cx, bodyY, 5.6f * s, 4.0f * s, 3.6f * s, 0, cx, bodyY, r, g, bl);
+                float hx = cx + d * 4.5f * s, hy = bodyY - 3.6f * s;
+                Circle(buf, bw, bh, hx, hy, 3.4f * s, r, g, bl);
+                // Tall ears
+                RoundRect(buf, bw, bh, hx - d * 1.4f * s, hy - 5.6f * s, 1.2f * s, 3.6f * s, 1.0f * s, -d * 0.15f, hx, hy, r, g, bl);
+                RoundRect(buf, bw, bh, hx + d * 0.4f * s, hy - 5.4f * s, 1.1f * s, 3.4f * s, 1.0f * s, d * 0.10f, hx, hy, ar, ag, ab);
+                Circle(buf, bw, bh, hx + d * 1.8f * s, hy - 0.5f * s, 0.75f * s, 0.14f, 0.14f, 0.18f);
+                break;
+            }
+            case CompanionKind.Fox:
+            {
+                float bodyY = cy - 6.8f * s - bob * 0.5f;
+                Line(buf, bw, bh, cx - 5.0f * s, bodyY + 1.6f * s, cx - 5.0f * s - stride * 3.0f * s, cy - 0.8f * s, 1.7f * s, 0.16f, 0.16f, 0.20f);
+                Line(buf, bw, bh, cx + 5.0f * s, bodyY + 1.6f * s, cx + 5.0f * s + stride * 3.0f * s, cy - 0.8f * s, 1.7f * s, 0.16f, 0.16f, 0.20f);
+                // Bushy white-tipped tail
+                float sway = MathF.Sin(t * 4f + phase) * 1.8f * s;
+                RoundRect(buf, bw, bh, cx - d * 9.5f * s, bodyY - 1.5f * s + sway, 5.2f * s, 2.2f * s, 2.0f * s, -d * 0.25f, cx, bodyY, r, g, bl);
+                Circle(buf, bw, bh, cx - d * 13.2f * s, bodyY - 2.4f * s + sway, 1.8f * s, ar, ag, ab);
+                RoundRect(buf, bw, bh, cx, bodyY, 7.6f * s, 3.4f * s, 2.8f * s, 0, cx, cy, r, g, bl);
+                float hx = cx + d * 7.0f * s, hy = bodyY - 3.5f * s;
+                Circle(buf, bw, bh, hx, hy, 3.6f * s, r, g, bl);
+                Circle(buf, bw, bh, hx + d * 2.2f * s, hy + 0.8f * s, 1.8f * s, ar, ag, ab);
+                Triangle(buf, bw, bh, hx - 2.2f * s, hy - 2.2f * s, hx - 0.8f * s, hy - 6.0f * s, hx + 0.8f * s, hy - 2.2f * s, r, g, bl);
+                Circle(buf, bw, bh, hx + d * 1.5f * s, hy - 0.6f * s, 0.75f * s, 0.10f, 0.10f, 0.14f);
+                break;
+            }
+            case CompanionKind.Duck:
+            {
+                float bodyY = cy - 5.4f * s - bob * 0.6f;
+                Circle(buf, bw, bh, cx - 1.6f * s, cy - 1.0f * s, 1.5f * s, ar, ag, ab);
+                Circle(buf, bw, bh, cx + 1.6f * s, cy - 1.0f * s, 1.5f * s, ar, ag, ab);
+                RoundRect(buf, bw, bh, cx, bodyY, 6.2f * s, 3.6f * s, 3.2f * s, 0, cx, bodyY, r, g, bl);
+                float hx = cx + d * 4.5f * s, hy = bodyY - 4.4f * s;
+                Circle(buf, bw, bh, hx, hy, 3.2f * s, r, g, bl);
+                RoundRect(buf, bw, bh, hx + d * 3.6f * s, hy + 0.4f * s, 2.2f * s, 1.0f * s, 0.8f * s, 0, hx, hy, ar, ag, ab);
+                Circle(buf, bw, bh, hx + d * 1.2f * s, hy - 0.8f * s, 0.75f * s, 0.10f, 0.12f, 0.16f);
+                break;
+            }
+            case CompanionKind.Butterfly:
+            {
+                float flap = 0.25f + 0.75f * MathF.Abs(MathF.Sin(phase));
+                RoundRect(buf, bw, bh, cx - d * 2.5f * s, cy - 2.5f * s * flap, 4.4f * s, 3.2f * s * flap, 2.4f * s * flap, -0.3f, cx, cy, r, g, bl);
+                RoundRect(buf, bw, bh, cx + d * 2.5f * s, cy - 2.0f * s * flap, 3.6f * s, 2.6f * s * flap, 2.0f * s * flap, 0.3f, cx, cy, ar, ag, ab);
+                Line(buf, bw, bh, cx - d * 3.5f * s, cy + 1.0f * s, cx + d * 3.5f * s, cy - 1.0f * s, 1.6f * s, 0.16f, 0.16f, 0.22f);
+                break;
+            }
+            default: // SnowBuddy
+            {
+                float hop = moving ? MathF.Abs(MathF.Sin(phase)) * 3.2f * s : 0f;
+                Circle(buf, bw, bh, cx, cy - 5.8f * s - hop, 5.8f * s, r, g, bl);
+                Circle(buf, bw, bh, cx, cy - 14.5f * s - hop, 4.2f * s, r, g, bl);
+                Line(buf, bw, bh, cx - 3.6f * s, cy - 10.6f * s - hop, cx + 3.6f * s, cy - 10.6f * s - hop, 2.2f * s, ar, ag, ab);
+                Triangle(buf, bw, bh, cx + d * 1.5f * s, cy - 14.8f * s - hop, cx + d * 5.2f * s, cy - 14.2f * s - hop, cx + d * 1.5f * s, cy - 13.6f * s - hop, 0.96f, 0.52f, 0.13f);
+                if (sunny)
+                    Line(buf, bw, bh, cx + d * 0.2f * s, cy - 15.8f * s - hop, cx + d * 3.4f * s, cy - 15.8f * s - hop, 1.5f * s, 0.08f, 0.09f, 0.12f);
+                else
+                    Circle(buf, bw, bh, cx + d * 1.6f * s, cy - 15.8f * s - hop, 0.75f * s, 0.10f, 0.10f, 0.14f);
+                Circle(buf, bw, bh, cx, cy - 18.8f * s - hop, 2.2f * s, ar, ag, ab);
+                break;
+            }
+        }
     }
 
     static void DrawTire(uint* buf, int bw, int bh, float wx, float wy, float rad, float rimRad,
@@ -3475,8 +3932,8 @@ static unsafe class Program
     static IntPtr overlay, tray, popup, screenDC, memDC, dib, bits, trayIcon;
     static IntPtr popMemDC, popDib, popBits, fontNorm, fontSemi, fontSmall, fontHead;
     static int bw, bh, popW, popH;
-    const float PopLogicalW = 346, PopLogicalH = 444;
-    static int activeTab = 0;   // 0=Scene, 1=Reactions, 2=Companion, 3=Focus
+    const float PopLogicalW = 368, PopLogicalH = 444;
+    static int activeTab = 0;   // 0=Scene, 1=Effects, 2=Vehicles, 3=Buddies, 4=Focus
     static string hoverId = "";
     static bool popTracking;
     static readonly List<(float x, float y, float w, float h, string id, Action act)> popHits = new();
@@ -3559,6 +4016,7 @@ static unsafe class Program
         int savedTrail = SettingInt("trail", 2);
         int savedLayer = SettingInt("layerWidth", 1);
         int savedSplash = SettingInt("sweepSplash", 2);
+        int savedBuddy = SettingInt("buddyKind", 0);
         int savedDim = SettingInt("dimLevel", 1);
         int savedAmt = SettingInt("amount", 260);
         Cfg.TargetFlakes = savedAmt is 120 or 260 or 500 ? savedAmt : 260;
@@ -3566,6 +4024,8 @@ static unsafe class Program
         {
             LightsOn = Setting("fairyLights"),
             CraneOn = SettingDefaultTrue("snowCrane"),
+            BuddiesOn = SettingDefaultTrue("buddiesOn"),
+            BuddiesAuto = SettingDefaultTrue("buddiesAuto"),
             SnowballsOn = SettingDefaultTrue("snowballs"),
             WindowShakeOn = SettingDefaultTrue("winShake"),
             MouseTrailMode = Math.Clamp(savedTrail, 0, 3),
@@ -3575,6 +4035,7 @@ static unsafe class Program
             DimmerStrength = savedDim == 0 ? 0.20f : (savedDim == 2 ? 0.55f : 0.35f),
         };
         if (Enum.IsDefined(typeof(VehicleKind), savedVeh)) world.Crane.Kind = (VehicleKind)savedVeh;
+        if (Enum.IsDefined(typeof(CompanionKind), savedBuddy)) world.ManualBuddy = (CompanionKind)savedBuddy;
         if (Enum.IsDefined(typeof(SceneKind), savedScene)) world.SetScene((SceneKind)savedScene);
         if (Enum.IsDefined(typeof(WindowLook), savedLook)) world.WinLook = (WindowLook)savedLook;
         world.SetLayerLevel(savedLayer);
@@ -4296,10 +4757,10 @@ static unsafe class Program
         uint bg = 0xFF181820;
         new Span<uint>(b, popW * popH).Fill(bg);
 
-        // Top 4 Tabs: Scene | Reactions | Companion | Focus
-        string[] tabs = { "Scene", "Reactions", "Companion", "Focus" };
-        float tabW = (PopLogicalW - 24f) / 4f;
-        for (int i = 0; i < 4; i++)
+        // Top 5 Tabs: Scene | Effects | Vehicles | Buddies | Focus
+        string[] tabs = { "Scene", "Effects", "Vehicles", "Buddies", "Focus" };
+        float tabW = (PopLogicalW - 24f) / 5f;
+        for (int i = 0; i < 5; i++)
         {
             float tx = 12f + i * tabW, ty = 12f, th = 28f;
             string tid = $"tab_{i}";
@@ -4323,7 +4784,7 @@ static unsafe class Program
                 (SceneKind.Storm, "Storm"), (SceneKind.Wind, "Wind"), (SceneKind.Sun, "Sun"), (SceneKind.Stars, "Stars"),
                 (SceneKind.Leaves, "Leaves"), (SceneKind.Blossoms, "Blossoms"), (SceneKind.Bubbles, "Bubbles"), (SceneKind.Fireflies, "Fireflies"),
             };
-            float cw = 76f, ch = 60f, gap = 6f;
+            float gap = 6f, cw = (PopLogicalW - 24f - gap * 3f) / 4f, ch = 60f;
             for (int i = 0; i < scenes.Length; i++)
             {
                 int row = i / 4, col = i % 4;
@@ -4427,7 +4888,7 @@ static unsafe class Program
                 (VehicleKind.CyberTruck, "Cybertruck", (0.74f, 0.78f, 0.85f)),
                 (VehicleKind.FormulaCar, "F1 Racer", (0.06f, 0.74f, 0.88f)),
             };
-            float vw = 102f, vh = 56f, vgapX = 8f, vgapY = 6f;
+            float vgapX = 8f, vgapY = 6f, vw = (PopLogicalW - 24f - vgapX * 2f) / 3f, vh = 56f;
             for (int i = 0; i < vehs.Length; i++)
             {
                 int row = i / 3, col = i % 3;
@@ -4484,6 +4945,70 @@ static unsafe class Program
             }));
 
             AddText(12f, 362f, PopLogicalW - 24f, 22f, "Tip: Click & drag any vehicle to drop it on any app!", GdiColor(150, 152, 170), fontSmall);
+        }
+        else if (activeTab == 3) // Buddies (10 Weather Companions!)
+        {
+            DrawToggleRow(b, 12f, 50f, PopLogicalW - 24f, 36f, "bud_on", "Weather Companions (Walkers & Flyers)", world.BuddiesOn, null, () =>
+            {
+                world.BuddiesOn = !world.BuddiesOn;
+                SaveSetting("buddiesOn", world.BuddiesOn);
+            });
+
+            DrawSegmented(b, 12f, 94f, PopLogicalW - 24f, 32f, "bud_m", new[] { "Auto (Match Weather)", "Manual Pick" }, world.BuddiesAuto ? 0 : 1, idx =>
+            {
+                world.BuddiesAuto = idx == 0;
+                SaveSetting("buddiesAuto", world.BuddiesAuto);
+                if (!world.BuddiesOn) { world.BuddiesOn = true; SaveSetting("buddiesOn", true); }
+            });
+
+            AddText(12f, 134f, PopLogicalW - 24f, 16f, "10 COMPANIONS", GdiColor(170, 172, 188), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+            (CompanionKind kind, string name, (float r, float g, float bl) col, (float r, float g, float bl) acc)[] buddiesList =
+            {
+                (CompanionKind.Person, "Person", (0.90f, 0.24f, 0.26f), (0.98f, 0.78f, 0.16f)),
+                (CompanionKind.Cat, "Cat", (0.95f, 0.62f, 0.22f), (0.98f, 0.92f, 0.86f)),
+                (CompanionKind.Dog, "Dog", (0.76f, 0.50f, 0.26f), (0.92f, 0.22f, 0.24f)),
+                (CompanionKind.Bird, "Bird", (0.28f, 0.68f, 0.96f), (0.98f, 0.82f, 0.24f)),
+                (CompanionKind.Penguin, "Penguin", (0.16f, 0.19f, 0.26f), (0.98f, 0.58f, 0.12f)),
+                (CompanionKind.Rabbit, "Rabbit", (0.94f, 0.93f, 0.96f), (0.98f, 0.62f, 0.72f)),
+                (CompanionKind.Fox, "Fox", (0.92f, 0.40f, 0.14f), (0.98f, 0.96f, 0.92f)),
+                (CompanionKind.Duck, "Duck", (0.98f, 0.80f, 0.18f), (0.96f, 0.48f, 0.12f)),
+                (CompanionKind.Butterfly, "Butterfly", (0.98f, 0.52f, 0.86f), (0.98f, 0.90f, 0.34f)),
+                (CompanionKind.SnowBuddy, "Snow Kid", (0.96f, 0.98f, 1.0f), (0.90f, 0.22f, 0.26f)),
+            };
+            var eff = world.EffectiveScene;
+            float bgapX = 8f, bgapY = 6f, bw2 = (PopLogicalW - 24f - bgapX) / 2f, bh2 = 42f;
+            for (int i = 0; i < buddiesList.Length; i++)
+            {
+                int row = i / 2, col = i % 2;
+                float x = 12f + col * (bw2 + bgapX), y = 154f + row * (bh2 + bgapY);
+                var (bk, nm, cc, ac) = buddiesList[i];
+                bool isActiveInAuto = world.BuddiesAuto && world.Buddies.Exists(u => u.Kind == bk);
+                bool act = world.BuddiesOn && (world.BuddiesAuto ? isActiveInAuto : world.ManualBuddy == bk);
+                string id = $"bud_{i}";
+                DrawCard(b, x, y, bw2, bh2, 9, act, id);
+
+                bool isFly = bk is CompanionKind.Bird or CompanionKind.Butterfly;
+                float ix = (x + 22f) * scale;
+                float iy = (y + (isFly ? 21f : 31f)) * scale;
+                Render.DrawCompanion(b, popW, popH, bk, 0, 1, world.Time * 3.2f, 0f,
+                                     cc.r, cc.g, cc.bl, ac.r, ac.g, ac.bl, eff, world.Time, scale * 0.72f, ix, iy);
+
+                AddText(x + 42f, y, bw2 - 48f, bh2, nm, act ? GdiColor(255, 255, 255) : GdiColor(216, 218, 230), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                popHits.Add((x, y, bw2, bh2, id, () =>
+                {
+                    world.ManualBuddy = bk;
+                    world.BuddiesAuto = false;
+                    world.BuddiesOn = true;
+                    SaveSettingRaw("buddyKind", ((int)bk).ToString());
+                    SaveSetting("buddiesAuto", false);
+                    SaveSetting("buddiesOn", true);
+                }));
+            }
+
+            AddText(12f, 398f, PopLogicalW - 24f, 34f,
+                    !world.BuddiesOn ? "Companions are off" : (world.BuddiesAuto ? world.BuddyAutoSummary : $"Manual: 2x {world.ManualBuddy} adapting to {eff}"),
+                    GdiColor(156, 158, 178), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         }
         else // Focus
         {
