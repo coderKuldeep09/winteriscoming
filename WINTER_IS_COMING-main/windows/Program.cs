@@ -4165,6 +4165,60 @@ unsafe static class Render
         }
     }
 
+    static void DrawCloud(uint* buf, int bw, int bh, float cx, float cy, float scaleW, float s,
+                          float rTop, float gTop, float bTop, float rBot, float gBot, float bBot, float maxAlpha, float seed)
+    {
+        float rx = 76f * scaleW * s;
+        float topH = 44f * scaleW * s;
+        float botH = 14f * scaleW * s;
+        int x0 = Math.Max(0, (int)MathF.Floor(cx - rx));
+        int x1 = Math.Min(bw - 1, (int)MathF.Ceiling(cx + rx));
+        int y0 = Math.Max(0, (int)MathF.Floor(cy - topH));
+        int y1 = Math.Min(bh - 1, (int)MathF.Ceiling(cy + botH));
+        if (x0 >= x1 || y0 >= y1) return;
+
+        // 5 soft cumulus lobes unified via minimum normalized distance (zero overlapping circle seams)
+        Span<float> lx = stackalloc float[5] { -0.48f, -0.22f, 0.04f, 0.30f, 0.54f };
+        Span<float> ly = stackalloc float[5] { -0.02f, -0.24f, -0.34f, -0.20f, -0.02f };
+        Span<float> lr = stackalloc float[5] {  0.34f,  0.42f,  0.48f,  0.40f,  0.30f };
+        float totalH = topH + botH;
+
+        for (int py = y0; py <= y1; py++)
+        {
+            float ny = (py + 0.5f - cy) / (topH * 1.15f);
+            float baseCut = Math.Clamp((cy + botH - (py + 0.5f)) / MathF.Max(1f, botH * 1.35f), 0f, 1f);
+            float lit = Math.Clamp((cy + botH - py) / MathF.Max(1f, totalH), 0f, 1f);
+            float cr = rBot + (rTop - rBot) * lit;
+            float cg = gBot + (gTop - gBot) * lit;
+            float cb = bBot + (bTop - bBot) * lit;
+            uint* row = buf + (long)py * bw;
+
+            for (int px = x0; px <= x1; px++)
+            {
+                float nx = (px + 0.5f - cx) / rx;
+                float minD = 9f;
+                for (int k = 0; k < 5; k++)
+                {
+                    float dx = (nx - lx[k]) / (lr[k] * 1.15f);
+                    float dy = (ny - ly[k]) / (lr[k] * 0.92f);
+                    float d = dx * dx + dy * dy;
+                    if (d < minD) minD = d;
+                }
+                if (minD >= 1.15f) continue;
+
+                // Subtle wispy edge breakup
+                float wisp = 0.09f * MathF.Sin((px + seed * 37f) * 0.055f / MathF.Max(0.5f, s))
+                                   * MathF.Cos((py + seed * 19f) * 0.075f / MathF.Max(0.5f, s));
+                float u = Math.Clamp((1.05f - MathF.Sqrt(minD) + wisp) * 1.55f, 0f, 1f);
+                if (u <= 0.005f) continue;
+
+                float soft = u * u * (3f - 2f * u);
+                float a = maxAlpha * soft * baseCut;
+                if (a > 0.004f) Blend(row + px, a, cr, cg, cb);
+            }
+        }
+    }
+
     static void DrawSkyEffects(uint* buf, int bw, int bh, SnowWorld w, float s, SceneKind eff)
     {
         // Aurora Borealis flowing vertical-ray Northern Lights curtains
@@ -4187,20 +4241,30 @@ unsafe static class Render
             }
         }
 
-        // Drifting soft weather clouds in Rain / Storm / Snow / Wind
+        // Soft shaded volumetric drifting clouds in Rain / Storm / Snow / Wind
         if (eff is SceneKind.Rain or SceneKind.Storm or SceneKind.Snow or SceneKind.Wind)
         {
-            bool dark = eff == SceneKind.Storm || eff == SceneKind.Rain;
-            float cr = dark ? 0.36f : 0.92f, cg = dark ? 0.42f : 0.95f, cb = dark ? 0.52f : 0.99f;
-            float ca = eff == SceneKind.Storm ? 0.34f : 0.22f;
-            for (int c = 0; c < 4; c++)
+            bool storm = eff == SceneKind.Storm, rain = eff == SceneKind.Rain;
+            float flashBoost = storm ? w.StormFlash * 0.42f : 0f;
+            float rTop = (storm ? 0.34f : (rain ? 0.54f : 0.94f)) + flashBoost * 0.55f;
+            float gTop = (storm ? 0.39f : (rain ? 0.60f : 0.96f)) + flashBoost * 0.65f;
+            float bTop = (storm ? 0.48f : (rain ? 0.70f : 1.00f)) + flashBoost * 0.80f;
+            float rBot = (storm ? 0.16f : (rain ? 0.28f : 0.64f)) + flashBoost * 0.30f;
+            float gBot = (storm ? 0.20f : (rain ? 0.33f : 0.70f)) + flashBoost * 0.35f;
+            float bBot = (storm ? 0.27f : (rain ? 0.42f : 0.80f)) + flashBoost * 0.45f;
+            float ca = storm ? 0.52f : (rain ? 0.40f : 0.32f);
+            float windMul = eff == SceneKind.Wind ? 2.1f : 1.0f;
+
+            for (int c = 0; c < 5; c++)
             {
-                float cx = ((w.Time * (12f + c * 4f) + c * 360f) % (w.W + 260f) - 130f) * s;
-                float cy = (48f + (c % 2) * 32f) * s;
-                if (w.IsPointInWindow(cx / s, cy / s, 45f)) continue;
-                Circle(buf, bw, bh, cx, cy, 26f * s, cr, cg, cb, ca);
-                Circle(buf, bw, bh, cx - 22f * s, cy + 5f * s, 20f * s, cr, cg, cb, ca * 0.9f);
-                Circle(buf, bw, bh, cx + 24f * s, cy + 4f * s, 22f * s, cr, cg, cb, ca * 0.9f);
+                float sc = 0.80f + (c % 3) * 0.28f;
+                float spd = (8f + c * 3.2f) * windMul;
+                float span = w.W + 320f;
+                float cx = (((w.Time * spd + c * (span / 5f)) % span) - 160f) * s;
+                float cy = (48f + (c % 2) * 34f + MathF.Sin(w.Time * 0.35f + c) * 5f) * s;
+                DrawCloud(buf, bw, bh, cx, cy, sc, s,
+                          Math.Min(1f, rTop), Math.Min(1f, gTop), Math.Min(1f, bTop),
+                          Math.Min(1f, rBot), Math.Min(1f, gBot), Math.Min(1f, bBot), ca, c + 1);
             }
         }
 
