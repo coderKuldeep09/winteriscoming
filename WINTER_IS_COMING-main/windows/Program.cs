@@ -649,10 +649,10 @@ sealed class SnowWorld
     public int SplashLevel = 2;      // 0=Off, 1=Low, 2=Normal, 3=High
     static readonly (int wBursts, int wDrops, float wProb, int sMax, float sProb, int lMax)[] SplashPresets =
     {
-        (0, 0, 0.00f, 0, 0.00f, 0),  // 0: Off
-        (2, 4, 0.60f, 2, 0.45f, 2),  // 1: Low
-        (4, 6, 0.88f, 3, 0.72f, 3),  // 2: Normal
-        (7, 9, 1.00f, 5, 0.95f, 4),  // 3: High
+        (0, 0,  0.00f, 0, 0.00f, 0),  // 0: Off
+        (2, 2,  0.42f, 1, 0.35f, 1),  // 1: Low
+        (4, 6,  0.85f, 3, 0.72f, 3),  // 2: Normal
+        (9, 13, 1.00f, 6, 1.00f, 5),  // 3: High
     };
     public float LayerScale => LayerLevel switch { 0 => 0.55f, 2 => 1.75f, 3 => 2.6f, _ => 1.0f };
     public bool DimmerOn = false;
@@ -980,10 +980,18 @@ sealed class SnowWorld
 
     void SpawnSplash(float x, float y, float r, float g, float b, int drops, float maxRippleR, bool addRipple = true, bool waterSplash = false)
     {
+        int lvl = Math.Clamp(SplashLevel, 0, 3);
+        if (lvl == 0) return;
+        float cntMul = lvl == 1 ? 0.50f : (lvl == 3 ? 2.00f : 1.0f);
+        float spdMul = lvl == 1 ? 0.68f : (lvl == 3 ? 1.44f : 1.0f);
+        float szMul  = lvl == 1 ? 0.76f : (lvl == 3 ? 1.28f : 1.0f);
+        float ripMul = lvl == 1 ? 0.68f : (lvl == 3 ? 1.55f : 1.0f);
+
         if (addRipple && Ripples.Count < 240)
-            Ripples.Add(new SplashRipple { X = x, Y = y, Age = 0, MaxAge = waterSplash ? 0.40f : 0.28f, MaxR = maxRippleR, R = r, G = g, B = b });
+            Ripples.Add(new SplashRipple { X = x, Y = y, Age = 0, MaxAge = (waterSplash ? 0.40f : 0.28f) * (lvl == 3 ? 1.25f : 1f), MaxR = maxRippleR * ripMul, R = r, G = g, B = b });
         if (Flakes.Count >= ParticleCap) return;
-        for (int k = 0; k < drops; k++)
+        int scaledDrops = Math.Max(1, (int)MathF.Round(drops * cntMul));
+        for (int k = 0; k < scaledDrops; k++)
         {
             var f = Obtain();
             f.Clump = false;
@@ -997,14 +1005,14 @@ sealed class SnowWorld
             f.Layer = 2;
             f.Kind = waterSplash ? SceneKind.Rain : SceneKind.Snow;
             f.Spin = waterSplash ? 1.0f : 0f;
-            f.Size = waterSplash ? Rnd.F(1.8f, 3.1f) : Rnd.F(1.4f, 2.5f);
+            f.Size = (waterSplash ? Rnd.F(1.8f, 3.1f) : Rnd.F(1.4f, 2.5f)) * szMul;
             f.Alpha = waterSplash ? 0.96f : 0.88f;
             f.R = r; f.G = g; f.B = b;
             f.X = x + Rnd.F(-3f, 3f);
             f.Y = y - 1.5f;
-            f.Vx = waterSplash ? Rnd.F(-95f, 95f) : Rnd.F(-65f, 65f);
-            f.Vy = waterSplash ? -Rnd.F(72f, 165f) : -Rnd.F(42f, 115f);
-            f.Life = waterSplash ? Rnd.F(0.38f, 0.76f) : Rnd.F(0.22f, 0.40f);
+            f.Vx = (waterSplash ? Rnd.F(-95f, 95f) : Rnd.F(-65f, 65f)) * spdMul;
+            f.Vy = -(waterSplash ? Rnd.F(72f, 165f) : Rnd.F(42f, 115f)) * spdMul;
+            f.Life = (waterSplash ? Rnd.F(0.38f, 0.76f) : Rnd.F(0.22f, 0.40f)) * (lvl == 3 ? 1.25f : (lvl == 1 ? 0.85f : 1f));
             f.MaxLife = f.Life;
         }
     }
@@ -1037,10 +1045,16 @@ sealed class SnowWorld
 
     void SpawnWaterSwipe(float x, float y, float swipeVx, float swipeVy, int drops, bool addRipple = false, long sourceId = -1)
     {
+        int lvl = Math.Clamp(SplashLevel, 0, 3);
+        if (lvl == 0) return;
+        float spdMul = lvl == 1 ? 0.70f : (lvl == 3 ? 1.45f : 1.0f);
+        float szMul  = lvl == 1 ? 0.78f : (lvl == 3 ? 1.28f : 1.0f);
+        float ripR   = lvl == 1 ? 10f   : (lvl == 3 ? 28f   : 18f);
+
         if (addRipple && Ripples.Count < 240)
-            Ripples.Add(new SplashRipple { X = x, Y = y, Age = 0, MaxAge = 0.42f, MaxR = 17f, R = 0.76f, G = 0.94f, B = 1.0f });
+            Ripples.Add(new SplashRipple { X = x, Y = y, Age = 0, MaxAge = lvl == 3 ? 0.50f : 0.40f, MaxR = ripR, R = 0.76f, G = 0.94f, B = 1.0f });
         if (Flakes.Count >= ParticleCap) return;
-        int total = drops + 2;
+        int total = drops + (lvl == 3 ? 3 : (lvl == 1 ? 0 : 1));
         for (int k = 0; k < total; k++)
         {
             var f = Obtain();
@@ -1055,13 +1069,13 @@ sealed class SnowWorld
             f.Layer = 2;
             f.Kind = SceneKind.Rain;
             f.Spin = (k % 2 == 0) ? 2.0f : 1.0f; // half cascade back down onto taskbar/lower windows!
-            f.Size = Rnd.F(2.0f, 3.5f);
+            f.Size = Rnd.F(2.0f, 3.5f) * szMul;
             f.Alpha = 0.96f;
             f.R = Rnd.F(0.60f, 0.88f); f.G = Rnd.F(0.86f, 0.98f); f.B = 1.0f;
             f.X = x + Rnd.F(-4f, 4f);
             f.Y = y - 1.5f;
-            f.Vx = swipeVx * Rnd.F(0.45f, 1.05f) + Rnd.F(-65f, 65f);
-            f.Vy = -Rnd.F(55f, 155f) + Math.Clamp(swipeVy * 0.35f, -90f, 50f);
+            f.Vx = (swipeVx * Rnd.F(0.45f, 1.05f) + Rnd.F(-65f, 65f)) * spdMul;
+            f.Vy = (-Rnd.F(55f, 155f) + Math.Clamp(swipeVy * 0.35f, -90f, 50f)) * spdMul;
             f.IgnoreId = sourceId;
             f.IgnoreUntil = t + 0.35f;
             f.Life = Rnd.F(1.2f, 2.4f);
@@ -1310,7 +1324,8 @@ sealed class SnowWorld
             }
             else if ((f.Kind == SceneKind.Rain || f.Kind == SceneKind.Storm) && d2 < 520f)
             {
-                if (Rnd.F(0, 1) < 0.65f) SpawnSplash(f.X, f.Y, 0.80f, 0.92f, 1.0f, 3, 10f, addRipple: false, waterSplash: true);
+                float sProb = SplashLevel == 0 ? 0f : (SplashLevel == 1 ? 0.25f : (SplashLevel >= 3 ? 1.0f : 0.65f));
+                if (Rnd.F(0, 1) < sProb) SpawnSplash(f.X, f.Y, 0.80f, 0.92f, 1.0f, 3, 10f, addRipple: false, waterSplash: true);
                 Recycle(i);
             }
             else
@@ -2195,10 +2210,14 @@ sealed class SnowWorld
                 {
                     if (isRain)
                     {
-                        bool deep = hitWaterDepth > 0.30f;
-                        int drops = isWaterDrop ? 3 : (f.Kind == SceneKind.Storm ? (deep ? 4 : 3) : (deep ? 3 : 2));
-                        float ripR = isWaterDrop ? 16f : (f.Kind == SceneKind.Storm ? (deep ? 18f : 13f) : (deep ? 14f : 10f));
-                        SpawnSplash(f.X, hitY, 0.78f, 0.94f, 1.0f, drops, ripR, addRipple: true, waterSplash: true);
+                        float hitProb = SplashLevel == 0 ? 0f : (SplashLevel == 1 ? 0.35f : (SplashLevel >= 3 ? 1.0f : 0.82f));
+                        if (isWaterDrop || Rnd.F(0, 1) < hitProb)
+                        {
+                            bool deep = hitWaterDepth > 0.30f;
+                            int drops = isWaterDrop ? 3 : (f.Kind == SceneKind.Storm ? (deep ? 4 : 3) : (deep ? 3 : 2));
+                            float ripR = isWaterDrop ? 16f : (f.Kind == SceneKind.Storm ? (deep ? 18f : 13f) : (deep ? 14f : 10f));
+                            SpawnSplash(f.X, hitY, 0.78f, 0.94f, 1.0f, drops, ripR, addRipple: true, waterSplash: true);
+                        }
                     }
                     else if (f.Clump && f.Kind == SceneKind.Snow)
                     {
@@ -7438,7 +7457,7 @@ static unsafe class Program
                 SaveSettingRaw("layerWidth", idx.ToString());
             });
 
-            AddText(12f, 302f, PopLogicalW - 24f, 16f, "SWEEP SPLASH AMOUNT", GdiColor(170, 172, 188), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            AddText(12f, 302f, PopLogicalW - 24f, 16f, "SPLASH INTENSITY", GdiColor(170, 172, 188), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             DrawSegmented(b, 12f, 322f, PopLogicalW - 24f, 32f, "splash", new[] { "Off", "Low", "Normal", "High" }, world.SplashLevel, idx =>
             {
                 world.SplashLevel = idx;
