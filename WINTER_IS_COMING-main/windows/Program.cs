@@ -674,6 +674,7 @@ sealed class SnowWorld
     public bool SnowballsOn = true;
     public bool WindowShakeOn = true;
     public bool MouseSweepOn = true;
+    public float MouseRadius = 56f;  // continuous cursor sweep/hover radius (20..140 logical px)
     public int MouseTrailMode = 2;   // 0=None, 1=Snowdust, 2=Sparkles (gold dust), 3=Bubbles
     public int LayerLevel = 1;       // 0=Thin, 1=Normal, 2=Thick, 3=Deep
     public int SplashLevel = 2;      // 0=Off, 1=Low, 2=Normal, 3=High
@@ -1579,9 +1580,11 @@ sealed class SnowWorld
         float vmy = Math.Clamp(mdy * invDt, -1100f, 1100f);
         float moveSpd = MathF.Sqrt(vmx * vmx + vmy * vmy);
 
-        // 1. Real aerodynamic hover shield + wide vortex wake on ALL falling/drifting particles
-        const float maxR = 148f, r2 = maxR * maxR;
-        const float hoverR = 96f, coreR = 44f;
+        // 1. Real aerodynamic hover shield + vortex wake scaled smoothly by MouseRadius
+        float maxR = Math.Clamp(MouseRadius, 20f, 140f);
+        float r2 = maxR * maxR;
+        float hoverR = maxR * 0.68f, coreR = maxR * 0.32f;
+        float rainDefR = MathF.Max(22f, maxR * 0.62f), rainSplashR = MathF.Max(14f, maxR * 0.34f);
         for (int i = Flakes.Count - 1; i >= 0; i--)
         {
             var f = Flakes[i];
@@ -1611,18 +1614,18 @@ sealed class SnowWorld
             }
             else if ((f.Kind == SceneKind.Rain || f.Kind == SceneKind.Storm) && !f.IsSplash)
             {
-                if (dist < 38f && moveSpd > 30f)
+                if (dist < rainSplashR && moveSpd > 30f)
                 {
                     float sProb = SplashLevel == 0 ? 0f : (SplashLevel == 1 ? 0.28f : (SplashLevel >= 3 ? 0.68f : 0.48f));
                     if (Rnd.F(0, 1) < sProb) SpawnSplash(f.X, f.Y, 0.80f, 0.92f, 1.0f, 4, 14f, addRipple: false, waterSplash: true);
                     Recycle(i);
                 }
-                else if (dist < 76f)
+                else if (dist < rainDefR)
                 {
                     // Visible umbrella bow-wave around cursor deflecting rain/storm streaks sideways
-                    float kr = 1f - dist / 76f;
-                    f.ImpVx = Math.Clamp(f.ImpVx + (nx * 1650f + vmx * 0.45f) * kr * dt, -520f, 520f);
-                    f.ImpVy = Math.Clamp(f.ImpVy - (180f - ny * 420f) * kr * dt, -340f, 220f);
+                    float kr = 1f - dist / rainDefR;
+                    f.ImpVx = Math.Clamp(f.ImpVx + (nx * 1450f + vmx * 0.45f) * kr * dt, -500f, 500f);
+                    f.ImpVy = Math.Clamp(f.ImpVy - (165f - ny * 380f) * kr * dt, -320f, 220f);
                 }
             }
             else
@@ -7018,6 +7021,7 @@ static unsafe class Program
             MouseTrailMode = Math.Clamp(savedTrail, 0, 3),
             SplashLevel = Math.Clamp(savedSplash, 0, 3),
             MouseSweepOn = SettingDefaultTrue("mouseSweep"),
+            MouseRadius = Math.Clamp(SettingInt("mouseRadius", 56), 20, 140),
             DimmerOn = Setting("dimmer"),
             DimmerStrength = savedDim == 0 ? 0.20f : (savedDim == 2 ? 0.55f : 0.35f),
         };
@@ -7727,6 +7731,7 @@ static unsafe class Program
         settings["skyEffects"] = world.SkyEffectsOn ? "1" : "0";
         settings["dayTint"] = world.DayTintOn ? "1" : "0";
         settings["mouseSweep"] = world.MouseSweepOn ? "1" : "0";
+        settings["mouseRadius"] = ((int)MathF.Round(world.MouseRadius)).ToString();
         settings["snowballs"] = world.SnowballsOn ? "1" : "0";
         settings["winShake"] = world.WindowShakeOn ? "1" : "0";
         settings["clickBurst"] = world.ClickBurstOn ? "1" : "0";
@@ -7775,6 +7780,7 @@ static unsafe class Program
         world.SkyEffectsOn = true;
         world.DayTintOn = false;
         world.MouseSweepOn = true;
+        world.MouseRadius = 56f;
         world.SnowballsOn = true;
         world.WindowShakeOn = true;
         world.ClickBurstOn = true;
@@ -8444,9 +8450,16 @@ static unsafe class Program
                 SaveSettingRaw("sweepSplash", idx.ToString());
             });
 
-            DrawCard(b, 12f, 377f, PopLogicalW - 24f, 36f, 10, false, "clr_r");
-            AddText(12f, 377f, PopLogicalW - 24f, 36f, "Clear All Weather Piles", GdiColor(240, 242, 250), fontSemi);
-            popHits.Add((12f, 377f, PopLogicalW - 24f, 36f, "clr_r", () => { EndDrag(); world.ClearAll(); }));
+            DrawSlider(b, 12f, 373f, PopLogicalW - 24f, 24f, "sl_mrad", "Mouse Radius", $"{(int)MathF.Round(world.MouseRadius)}px",
+                       (world.MouseRadius - 20f) / 120f, t01 =>
+            {
+                world.MouseRadius = MathF.Round(20f + t01 * 120f);
+                settings["mouseRadius"] = ((int)world.MouseRadius).ToString();
+            });
+
+            DrawCard(b, 12f, 407f, PopLogicalW - 24f, 36f, 10, false, "clr_r");
+            AddText(12f, 407f, PopLogicalW - 24f, 36f, "Clear All Weather Piles", GdiColor(240, 242, 250), fontSemi);
+            popHits.Add((12f, 407f, PopLogicalW - 24f, 36f, "clr_r", () => { EndDrag(); world.ClearAll(); }));
         }
         else if (activeTab == 2) // Vehicles
         {
