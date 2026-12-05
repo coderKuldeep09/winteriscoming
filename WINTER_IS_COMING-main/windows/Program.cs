@@ -681,9 +681,9 @@ sealed class SnowWorld
     static readonly (int wBursts, int wDrops, float wProb, int sMax, float sProb, int lMax)[] SplashPresets =
     {
         (0, 0, 0.00f, 0, 0.00f, 0),  // 0: Off
-        (2, 2, 0.34f, 1, 0.28f, 1),  // 1: Low (light crisp splash)
-        (3, 3, 0.55f, 2, 0.48f, 2),  // 2: Normal (lively balanced splash)
-        (4, 4, 0.78f, 3, 0.68f, 2),  // 3: High (rich clear splash without flooding)
+        (1, 2, 0.26f, 1, 0.20f, 1),  // 1: Low (gentle subtle hover splash)
+        (2, 2, 0.42f, 2, 0.36f, 1),  // 2: Normal (balanced hover splash)
+        (3, 3, 0.62f, 2, 0.52f, 2),  // 3: High (lively hover splash without heavy spray)
     };
     public float CustomLayerScale = 1.0f; // continuous depth multiplier (0.30x..3.20x)
     public float LayerScale => CustomLayerScale;
@@ -1324,14 +1324,14 @@ sealed class SnowWorld
     {
         int lvl = Math.Clamp(SplashLevel, 0, 3);
         if (lvl == 0) return;
-        float spdMul = lvl == 1 ? 0.64f : (lvl == 3 ? 0.95f : 0.80f);
-        float szMul  = lvl == 1 ? 0.76f : (lvl == 3 ? 0.98f : 0.87f);
-        float ripR   = lvl == 1 ? 10f   : (lvl == 3 ? 17f   : 13.5f);
+        float spdMul = lvl == 1 ? 0.56f : (lvl == 3 ? 0.84f : 0.70f);
+        float szMul  = lvl == 1 ? 0.72f : (lvl == 3 ? 0.92f : 0.82f);
+        float ripR   = lvl == 1 ? 9f    : (lvl == 3 ? 15f   : 12f);
 
         if (addRipple && Ripples.Count < 240)
-            Ripples.Add(new SplashRipple { X = x, Y = y, Age = 0, MaxAge = 0.36f, MaxR = ripR, R = 0.76f, G = 0.94f, B = 1.0f });
+            Ripples.Add(new SplashRipple { X = x, Y = y, Age = 0, MaxAge = 0.34f, MaxR = ripR, R = 0.76f, G = 0.94f, B = 1.0f });
         if (Flakes.Count >= ParticleCap) return;
-        int total = Math.Max(1, drops + (lvl >= 2 ? 1 : 0));
+        int total = Math.Max(1, drops);
         for (int k = 0; k < total; k++)
         {
             var f = Obtain();
@@ -1346,16 +1346,16 @@ sealed class SnowWorld
             f.Layer = 2;
             f.Kind = SceneKind.Rain;
             f.Spin = (k % 2 == 0) ? 2.0f : 1.0f; // half cascade back down onto taskbar/lower windows!
-            f.Size = Rnd.F(1.9f, 3.1f) * szMul;
-            f.Alpha = 0.94f;
+            f.Size = Rnd.F(1.8f, 2.9f) * szMul;
+            f.Alpha = 0.92f;
             f.R = Rnd.F(0.60f, 0.88f); f.G = Rnd.F(0.86f, 0.98f); f.B = 1.0f;
             f.X = x + Rnd.F(-3f, 3f);
             f.Y = y - 1.5f;
-            f.Vx = (swipeVx * Rnd.F(0.42f, 0.95f) + Rnd.F(-50f, 50f)) * spdMul;
-            f.Vy = (-Rnd.F(48f, 130f) + Math.Clamp(swipeVy * 0.30f, -75f, 45f)) * spdMul;
+            f.Vx = (swipeVx * Rnd.F(0.36f, 0.82f) + Rnd.F(-40f, 40f)) * spdMul;
+            f.Vy = (-Rnd.F(38f, 108f) + Math.Clamp(swipeVy * 0.25f, -65f, 40f)) * spdMul;
             f.IgnoreId = sourceId;
             f.IgnoreUntil = t + 0.35f;
-            f.Life = Rnd.F(0.95f, 1.85f);
+            f.Life = Rnd.F(0.85f, 1.65f);
             f.MaxLife = f.Life;
         }
     }
@@ -1509,7 +1509,8 @@ sealed class SnowWorld
     {
         float topReach = MathF.Max(26f, p.MaxH + 12f);
         if (my > p.TopY + 10 || my < p.TopY - topReach) return;
-        float lo = MathF.Min(mx, mx - mdx) - 16f, hi = MathF.Max(mx, mx - mdx) + 16f;
+        float reachX = Math.Clamp(MouseRadius * 0.26f, 7f, 24f);
+        float lo = MathF.Min(mx, mx - mdx) - reachX, hi = MathF.Max(mx, mx - mdx) + reachX;
         int c0 = p.Col(MathF.Max(p.MinX, lo)), c1 = p.Col(MathF.Min(p.MinX + p.Width - 0.1f, hi));
         if (c0 < 0 || c1 < 0) return;
 
@@ -1580,11 +1581,12 @@ sealed class SnowWorld
         float vmy = Math.Clamp(mdy * invDt, -1100f, 1100f);
         float moveSpd = MathF.Sqrt(vmx * vmx + vmy * vmy);
 
-        // 1. Real aerodynamic hover shield + vortex wake scaled smoothly by MouseRadius
+        // 1. Real aerodynamic hover shield + vortex wake scaled cleanly by MouseRadius and SplashLevel
         float maxR = Math.Clamp(MouseRadius, 20f, 140f);
         float r2 = maxR * maxR;
         float hoverR = maxR * 0.68f, coreR = maxR * 0.32f;
-        float rainDefR = MathF.Max(22f, maxR * 0.62f), rainSplashR = MathF.Max(14f, maxR * 0.34f);
+        float rainDefR = MathF.Max(22f, maxR * 0.62f), rainSplashR = MathF.Max(13f, maxR * 0.32f);
+        float hoverMul = SplashLevel == 0 ? 0.82f : (SplashLevel == 1 ? 0.90f : (SplashLevel >= 3 ? 1.08f : 1.00f));
         for (int i = Flakes.Count - 1; i >= 0; i--)
         {
             var f = Flakes[i];
@@ -1607,54 +1609,54 @@ sealed class SnowWorld
                     f.Resting = false;
                     f.IgnoreId = f.RestSurfaceId; f.IgnoreUntil = t + 0.45f;
                     f.RestSurfaceId = -1;
-                    f.Vx = Math.Clamp(vmx * 0.35f, -340f, 340f) + Rnd.F(-45f, 45f);
-                    f.Vy = -Rnd.F(55f, 125f) + Math.Clamp(vmy * 0.14f, -100f, 45f);
-                    f.Spin = Rnd.F(-8f, 8f);
+                    f.Vx = Math.Clamp(vmx * 0.28f * hoverMul, -280f, 280f) + Rnd.F(-35f, 35f);
+                    f.Vy = -Rnd.F(42f, 95f) * hoverMul + Math.Clamp(vmy * 0.12f, -80f, 40f);
+                    f.Spin = Rnd.F(-7f, 7f);
                 }
             }
             else if ((f.Kind == SceneKind.Rain || f.Kind == SceneKind.Storm) && !f.IsSplash)
             {
-                if (dist < rainSplashR && moveSpd > 30f)
+                if (dist < rainSplashR && moveSpd > 42f)
                 {
-                    float sProb = SplashLevel == 0 ? 0f : (SplashLevel == 1 ? 0.28f : (SplashLevel >= 3 ? 0.68f : 0.48f));
-                    if (Rnd.F(0, 1) < sProb) SpawnSplash(f.X, f.Y, 0.80f, 0.92f, 1.0f, 4, 14f, addRipple: false, waterSplash: true);
+                    float sProb = SplashLevel == 0 ? 0f : (SplashLevel == 1 ? 0.18f : (SplashLevel >= 3 ? 0.48f : 0.32f));
+                    if (Rnd.F(0, 1) < sProb) SpawnSplash(f.X, f.Y, 0.80f, 0.92f, 1.0f, 3, 11f, addRipple: false, waterSplash: true);
                     Recycle(i);
                 }
                 else if (dist < rainDefR)
                 {
-                    // Visible umbrella bow-wave around cursor deflecting rain/storm streaks sideways
-                    float kr = 1f - dist / rainDefR;
-                    f.ImpVx = Math.Clamp(f.ImpVx + (nx * 1450f + vmx * 0.45f) * kr * dt, -500f, 500f);
-                    f.ImpVy = Math.Clamp(f.ImpVy - (165f - ny * 380f) * kr * dt, -320f, 220f);
+                    // Gentle umbrella bow-wave around cursor deflecting rain/storm streaks sideways
+                    float kr = (1f - dist / rainDefR) * hoverMul;
+                    f.ImpVx = Math.Clamp(f.ImpVx + (nx * 1120f + vmx * 0.36f) * kr * dt, -420f, 420f);
+                    f.ImpVy = Math.Clamp(f.ImpVy - (130f - ny * 300f) * kr * dt, -260f, 200f);
                 }
             }
             else
             {
                 if (dist < hoverR)
                 {
-                    float kh = 1f - dist / hoverR;
+                    float kh = (1f - dist / hoverR) * hoverMul;
                     float swirlSign = ((int)(f.Phase * 10f) & 1) == 0 ? 1f : -1f;
-                    f.ImpVx = Math.Clamp(f.ImpVx + (nx * 1350f + tx * swirlSign * 420f) * kh * dt, -760f, 760f);
-                    f.ImpVy = Math.Clamp(f.ImpVy + (ny * 980f + ty * swirlSign * 420f - 110f) * kh * dt, -680f, 680f);
-                    f.Spin = Math.Clamp(f.Spin + swirlSign * kh * 7.5f * dt, -16f, 16f);
+                    f.ImpVx = Math.Clamp(f.ImpVx + (nx * 1040f + tx * swirlSign * 330f) * kh * dt, -620f, 620f);
+                    f.ImpVy = Math.Clamp(f.ImpVy + (ny * 760f + ty * swirlSign * 330f - 85f) * kh * dt, -560f, 560f);
+                    f.Spin = Math.Clamp(f.Spin + swirlSign * kh * 6.0f * dt, -14f, 14f);
                     if (dist < coreR)
                     {
-                        // Smooth inner shield push so falling snow visibly parts open cleanly around pointer tip
-                        float kc = 1f - dist / coreR;
-                        f.X += nx * (185f * kc * dt);
-                        f.Y += ny * (115f * kc * dt);
+                        // Smooth inner shield push so falling snow gently parts around pointer tip
+                        float kc = (1f - dist / coreR) * hoverMul;
+                        f.X += nx * (140f * kc * dt);
+                        f.Y += ny * (88f * kc * dt);
                     }
                 }
-                if (moveSpd > 16f)
+                if (moveSpd > 18f)
                 {
-                    float k2 = k * k;
-                    float wakeGain = MathF.Min(1f, dt * 38f);
+                    float k2 = k * k * hoverMul;
+                    float wakeGain = MathF.Min(1f, dt * 34f);
                     float cross = nx * vmy - ny * vmx;
-                    f.ImpVx = Math.Clamp(f.ImpVx + (vmx * 1.32f * k + nx * 880f * k2) * wakeGain, -840f, 840f);
-                    f.ImpVy = Math.Clamp(f.ImpVy + (vmy * 1.05f * k + ny * 680f * k2 - 125f * k) * wakeGain, -740f, 740f);
-                    f.Spin = Math.Clamp(f.Spin + cross * 0.022f * k, -18f, 18f);
-                    f.X += mdx * 0.34f * k2;
-                    f.Y += mdy * 0.24f * k2;
+                    f.ImpVx = Math.Clamp(f.ImpVx + (vmx * 1.05f * k * hoverMul + nx * 690f * k2) * wakeGain, -680f, 680f);
+                    f.ImpVy = Math.Clamp(f.ImpVy + (vmy * 0.85f * k * hoverMul + ny * 540f * k2 - 98f * k * hoverMul) * wakeGain, -600f, 600f);
+                    f.Spin = Math.Clamp(f.Spin + cross * 0.018f * k, -16f, 16f);
+                    f.X += mdx * 0.25f * k2;
+                    f.Y += mdy * 0.18f * k2;
                 }
             }
         }
