@@ -663,9 +663,9 @@ sealed class SnowWorld
     static readonly (int wBursts, int wDrops, float wProb, int sMax, float sProb, int lMax)[] SplashPresets =
     {
         (0, 0, 0.00f, 0, 0.00f, 0),  // 0: Off
-        (1, 1, 0.22f, 1, 0.20f, 1),  // 1: Low (gentle subtle splash)
-        (2, 2, 0.38f, 1, 0.35f, 1),  // 2: Normal (soft balanced splash)
-        (3, 3, 0.58f, 2, 0.50f, 2),  // 3: High (slightly above previous Low)
+        (2, 2, 0.34f, 1, 0.28f, 1),  // 1: Low (light crisp splash)
+        (3, 3, 0.55f, 2, 0.48f, 2),  // 2: Normal (lively balanced splash)
+        (4, 4, 0.78f, 3, 0.68f, 2),  // 3: High (rich clear splash without flooding)
     };
     public float LayerScale => LayerLevel switch { 0 => 0.55f, 2 => 1.75f, 3 => 2.6f, _ => 1.0f };
     public bool DimmerOn = false;
@@ -798,6 +798,20 @@ sealed class SnowWorld
     SceneKind lastEffScene = (SceneKind)(-1);
 
     public int IntensityTier => Cfg.TargetFlakes <= 240 ? 0 : (Cfg.TargetFlakes >= 700 || Cfg.TargetFlakes == 500 ? 2 : 1);
+
+    public float CurrentWind
+    {
+        get
+        {
+            float w = 14f * MathF.Sin(t * 0.11f) + 9f * MathF.Sin(t * 0.37f + 1.3f) + 6f * MathF.Sin(t * 0.9f + 0.4f);
+            float mult = IntensityTier == 2 ? 1.25f : (IntensityTier == 0 ? 0.78f : 1.0f);
+            if (HasWeather(SceneKind.Wind)) w += (155f + 68f * MathF.Sin(t * 0.55f)) * mult;
+            if (HasWeather(SceneKind.Storm)) w += (92f + 46f * MathF.Sin(t * 0.85f + 0.7f)) * mult;
+            return w;
+        }
+    }
+
+    public bool StrongWindActive => HasWeather(SceneKind.Wind) || HasWeather(SceneKind.Storm);
 
     int SceneTarget(SceneKind eff)
     {
@@ -1174,10 +1188,10 @@ sealed class SnowWorld
         int lvl = Math.Clamp(SplashLevel, 0, 3);
         if (lvl == 0) return;
         // High (3) is right slightly above the old Low (0.50x/0.68x/0.76x), with Low and Normal scaled down smoothly below it
-        float cntMul = lvl == 1 ? 0.28f : (lvl == 3 ? 0.64f : 0.44f);
-        float spdMul = lvl == 1 ? 0.48f : (lvl == 3 ? 0.78f : 0.62f);
-        float szMul  = lvl == 1 ? 0.62f : (lvl == 3 ? 0.85f : 0.73f);
-        float ripMul = lvl == 1 ? 0.48f : (lvl == 3 ? 0.80f : 0.64f);
+        float cntMul = lvl == 1 ? 0.44f : (lvl == 3 ? 0.86f : 0.64f);
+        float spdMul = lvl == 1 ? 0.62f : (lvl == 3 ? 0.94f : 0.78f);
+        float szMul  = lvl == 1 ? 0.75f : (lvl == 3 ? 0.96f : 0.85f);
+        float ripMul = lvl == 1 ? 0.64f : (lvl == 3 ? 0.96f : 0.80f);
 
         if (addRipple && Ripples.Count < 240)
             Ripples.Add(new SplashRipple { X = x, Y = y, Age = 0, MaxAge = waterSplash ? 0.36f : 0.26f, MaxR = maxRippleR * ripMul, R = r, G = g, B = b });
@@ -1239,14 +1253,14 @@ sealed class SnowWorld
     {
         int lvl = Math.Clamp(SplashLevel, 0, 3);
         if (lvl == 0) return;
-        float spdMul = lvl == 1 ? 0.50f : (lvl == 3 ? 0.82f : 0.66f);
-        float szMul  = lvl == 1 ? 0.64f : (lvl == 3 ? 0.88f : 0.76f);
-        float ripR   = lvl == 1 ? 7.5f  : (lvl == 3 ? 14f   : 10.5f);
+        float spdMul = lvl == 1 ? 0.64f : (lvl == 3 ? 0.95f : 0.80f);
+        float szMul  = lvl == 1 ? 0.76f : (lvl == 3 ? 0.98f : 0.87f);
+        float ripR   = lvl == 1 ? 10f   : (lvl == 3 ? 17f   : 13.5f);
 
         if (addRipple && Ripples.Count < 240)
             Ripples.Add(new SplashRipple { X = x, Y = y, Age = 0, MaxAge = 0.36f, MaxR = ripR, R = 0.76f, G = 0.94f, B = 1.0f });
         if (Flakes.Count >= ParticleCap) return;
-        int total = Math.Max(1, drops + (lvl == 3 ? 1 : 0));
+        int total = Math.Max(1, drops + (lvl >= 2 ? 1 : 0));
         for (int k = 0; k < total; k++)
         {
             var f = Obtain();
@@ -1516,8 +1530,8 @@ sealed class SnowWorld
             }
             else if ((f.Kind == SceneKind.Rain || f.Kind == SceneKind.Storm) && d2 < 520f)
             {
-                float sProb = SplashLevel == 0 ? 0f : (SplashLevel == 1 ? 0.12f : (SplashLevel >= 3 ? 0.38f : 0.22f));
-                if (Rnd.F(0, 1) < sProb) SpawnSplash(f.X, f.Y, 0.80f, 0.92f, 1.0f, 3, 10f, addRipple: false, waterSplash: true);
+                float sProb = SplashLevel == 0 ? 0f : (SplashLevel == 1 ? 0.22f : (SplashLevel >= 3 ? 0.58f : 0.38f));
+                if (Rnd.F(0, 1) < sProb) SpawnSplash(f.X, f.Y, 0.80f, 0.92f, 1.0f, 3, 12f, addRipple: false, waterSplash: true);
                 Recycle(i);
             }
             else
@@ -1873,10 +1887,13 @@ sealed class SnowWorld
 
     void StepEmotesAndFootprints(float dt)
     {
+        float wind = CurrentWind;
+        bool windActive = StrongWindActive;
         for (int i = Emotes.Count - 1; i >= 0; i--)
         {
             var e = Emotes[i];
             e.Age += dt;
+            if (windActive) e.X += wind * 0.10f * dt;
             e.Y += e.Vy * dt;
             if (e.Age >= e.MaxAge) { Emotes[i] = Emotes[^1]; Emotes.RemoveAt(Emotes.Count - 1); }
             else Emotes[i] = e;
@@ -1893,6 +1910,7 @@ sealed class SnowWorld
             var sh = Shots[i];
             sh.Age += dt;
             sh.Vy += Cfg.Gravity * (sh.Kind == 1 ? 0.16f : 0.45f) * dt;
+            if (windActive) sh.Vx = Math.Clamp(sh.Vx + wind * (sh.Kind == 1 ? 0.45f : 0.25f) * dt, -340f, 340f);
             sh.X += sh.Vx * dt;
             sh.Y += sh.Vy * dt;
             bool hit = sh.Age >= sh.MaxAge;
@@ -1941,13 +1959,18 @@ sealed class SnowWorld
             Ball.X = tx; Ball.Y = ty;
             return;
         }
+        float floorY = Ground.TopY - Ball.R;
+        if (StrongWindActive)
+        {
+            float windPush = CurrentWind * (Ball.Y < floorY - 2f ? 0.65f : 0.36f);
+            Ball.Vx = Math.Clamp(Ball.Vx + windPush * dt, -260f, 260f);
+        }
         Ball.Vy += Cfg.Gravity * 0.85f * dt;
         Ball.X += Ball.Vx * dt;
         Ball.Y += Ball.Vy * dt;
         Ball.Rot += Ball.Vx * dt / Ball.R;
         if (Ball.X < Ball.R + 14f) { Ball.X = Ball.R + 14f; Ball.Vx = MathF.Abs(Ball.Vx) * 0.78f; }
         else if (Ball.X > W - Ball.R - 14f) { Ball.X = W - Ball.R - 14f; Ball.Vx = -MathF.Abs(Ball.Vx) * 0.78f; }
-        float floorY = Ground.TopY - Ball.R;
         if (Ball.Y >= floorY)
         {
             bool bounceSplash = MathF.Abs(Ball.Vy) > 55f;
@@ -2220,10 +2243,8 @@ sealed class SnowWorld
             }
         }
 
-        // Combined wind gusts when mixing Wind or Storm with other scenes (e.g., Snow+Storm blizzard, Wind+Leaves whirlwind)
-        float wind = 14 * MathF.Sin(t * 0.11f) + 9 * MathF.Sin(t * 0.37f + 1.3f) + 6 * MathF.Sin(t * 0.9f + 0.4f);
-        if (hasWind) wind += 140f + 62f * MathF.Sin(t * 0.55f);
-        if (hasStorm) wind += 80f + 40f * MathF.Sin(t * 0.85f + 0.7f);
+        // Combined wind gusts from CurrentWind (Wind / Storm / combined scenes)
+        float wind = CurrentWind;
 
         Span<int> countsByKind = stackalloc int[16];
         for (int i = Flakes.Count - 1; i >= 0; i--)
@@ -2233,7 +2254,7 @@ sealed class SnowWorld
             if (f.IsTrail)
             {
                 f.Life -= dt;
-                f.X += f.Vx * dt;
+                f.X += (f.Vx + (StrongWindActive ? wind * 0.25f : 0f)) * dt;
                 f.Y += f.Vy * dt;
                 f.Alpha = MathF.Min(f.Alpha, MathF.Max(0, f.Life * 1.6f));
                 if (f.Life <= 0) { Recycle(i); continue; }
@@ -2258,7 +2279,7 @@ sealed class SnowWorld
                 f.Life -= dt;
                 f.Vy += Cfg.Gravity * (f.Kind == SceneKind.Fireflies ? -0.05f : 0.28f) * dt;
                 f.Vx = f.Vx * MathF.Max(0, 1 - 1.6f * dt) + wind * 0.28f * dt;
-                f.X += f.Vx * dt;
+                f.X += (f.Vx + (StrongWindActive ? wind * 0.25f : 0f)) * dt;
                 f.Y += f.Vy * dt;
                 f.Alpha = Math.Clamp(f.Life / MathF.Max(0.1f, f.MaxLife), 0, 1);
                 if (f.Kind == SceneKind.Fireworks && f.Vy > 0 && Ground != null)
@@ -2291,7 +2312,7 @@ sealed class SnowWorld
                     f.Vy += Cfg.Gravity * 0.40f * dt;
                     f.Vx *= MathF.Max(0, 1 - 2.6f * dt);
                 }
-                f.X += f.Vx * dt;
+                f.X += (f.Vx + (StrongWindActive ? wind * 0.25f : 0f)) * dt;
                 f.Y += f.Vy * dt;
                 if (f.Spin >= 1.5f)
                     f.Alpha = MathF.Min(0.95f, MathF.Max(0.45f, f.Life * 1.4f));
@@ -2349,7 +2370,7 @@ sealed class SnowWorld
             }
             else if (f.Kind == SceneKind.Stars || f.Kind == SceneKind.Aurora)
             {
-                f.X += f.Vx * dt;
+                f.X += (f.Vx + (StrongWindActive ? wind * 0.25f : 0f)) * dt;
                 f.Y += f.Vy * dt;
                 if (f.Vx != 0 && (f.X < -40 || f.Y > H)) { Recycle(i); continue; }
             }
@@ -2448,12 +2469,12 @@ sealed class SnowWorld
                 {
                     if (isRain)
                     {
-                        float hitProb = SplashLevel == 0 ? 0f : (SplashLevel == 1 ? 0.16f : (SplashLevel >= 3 ? 0.50f : 0.30f));
+                        float hitProb = SplashLevel == 0 ? 0f : (SplashLevel == 1 ? 0.26f : (SplashLevel >= 3 ? 0.68f : 0.46f));
                         if ((isWaterDrop && SplashLevel > 0) || Rnd.F(0, 1) < hitProb)
                         {
                             bool deep = hitWaterDepth > 0.30f;
-                            int drops = isWaterDrop ? 3 : (f.Kind == SceneKind.Storm ? (deep ? 4 : 3) : (deep ? 3 : 2));
-                            float ripR = isWaterDrop ? 16f : (f.Kind == SceneKind.Storm ? (deep ? 18f : 13f) : (deep ? 14f : 10f));
+                            int drops = isWaterDrop ? 4 : (f.Kind == SceneKind.Storm ? (deep ? 5 : 3) : (deep ? 4 : 2));
+                            float ripR = isWaterDrop ? 17f : (f.Kind == SceneKind.Storm ? (deep ? 19f : 14f) : (deep ? 15f : 11f));
                             SpawnSplash(f.X, hitY, 0.78f, 0.94f, 1.0f, drops, ripR, addRipple: true, waterSplash: true);
                         }
                     }
@@ -2942,6 +2963,7 @@ sealed class SnowWorld
                 b.Hidden = false;
                 float prevBottom = b.Y + b.R;
                 b.Vy += Cfg.Gravity * dt;
+                if (StrongWindActive) b.Vx = Math.Clamp(b.Vx + CurrentWind * 0.36f * dt, -280f, 280f);
                 b.X += b.Vx * dt;
                 b.Y += b.Vy * dt;
                 b.Rot += b.Vx * dt / b.R;
@@ -2967,6 +2989,20 @@ sealed class SnowWorld
             }
             else if (b.Pile != null)
             {
+                if (StrongWindActive && b.Below == null && b.R < 22f && Above(b) == null && MathF.Abs(CurrentWind) > 95f)
+                {
+                    float lo = b.Pile.MinX + b.R, hi = b.Pile.MinX + b.Pile.Width - b.R;
+                    if (lo < hi)
+                    {
+                        float pushDx = CurrentWind * (0.042f * (22f / MathF.Max(8f, b.R))) * dt;
+                        float oldX = b.X, nx = Math.Clamp(oldX + pushDx, lo, hi);
+                        if (MathF.Abs(nx - oldX) > 0.01f)
+                        {
+                            Roll(b, b.Pile, nx);
+                            Push(b, oldX, pushDx >= 0 ? 1 : -1, b.Pile);
+                        }
+                    }
+                }
                 int c = b.Pile.Col(b.X);
                 b.Hidden = c < 0 || b.Pile.Occ[c];   // hidden behind a window in front
                 b.Y = b.Pile.TopY - b.R + 1.5f;      // sits slightly sunk into the snow
@@ -3831,11 +3867,14 @@ sealed class SnowWorld
                     continue;
                 }
                 b.SurfaceId = -1; b.SurfaceOrderIndex = -1;
+                float wind = CurrentWind;
+                bool windyForce = StrongWindActive;
                 float speedScale = HasWeather(SceneKind.Wind) && HasWeather(SceneKind.Storm) ? 1.55f
-                    : ((HasWeather(SceneKind.Wind) || HasWeather(SceneKind.Storm)) ? 1.3f : 1.0f);
-                b.Phase += dt * (b.Kind == CompanionKind.Butterfly ? 9.5f : 7.8f);
-                b.X += b.Dir * b.Speed * speedScale * dt;
-                b.Y += MathF.Sin(b.Phase * 0.35f + i) * 30f * dt;
+                    : (windyForce ? 1.3f : 1.0f);
+                b.Phase += dt * (b.Kind == CompanionKind.Butterfly ? (windyForce ? 12.2f : 9.5f) : (windyForce ? 10.2f : 7.8f));
+                float gust = windyForce ? wind * (b.Kind == CompanionKind.Butterfly ? 0.34f : 0.22f) : 0f;
+                b.X += (b.Dir * b.Speed * speedScale + gust) * dt;
+                b.Y += MathF.Sin(b.Phase * 0.35f + i) * (windyForce ? 40f : 30f) * dt;
                 float maxFlyY = MathF.Max(70f, groundY - 40f);
                 if (b.Y < 45f) b.Y = 45f;
                 if (b.Y > maxFlyY) b.Y = maxFlyY;
@@ -3925,18 +3964,37 @@ sealed class SnowWorld
             }
 
             // Penguin occasional belly slide on snow (even brisker when Storm/Wind join Snow)
-            if (b.Kind == CompanionKind.Penguin && HasWeather(SceneKind.Snow) && b.SlideTimer <= 0 && Rnd.F(0, 1) < (HasWeather(SceneKind.Wind) || HasWeather(SceneKind.Storm) ? 0.007f : 0.004f))
+            if (b.Kind == CompanionKind.Penguin && HasWeather(SceneKind.Snow) && b.SlideTimer <= 0 && Rnd.F(0, 1) < (StrongWindActive ? 0.007f : 0.004f))
                 b.SlideTimer = Rnd.F(1.0f, 1.8f);
 
-            b.Phase += dt * (b.Kind == CompanionKind.Rabbit ? 8.5f : 6.5f);
+            // Real wind/storm air force pushes downwind faster & braces upwind slightly slower
+            float windNorm = StrongWindActive ? Math.Clamp(CurrentWind / 170f, -1.2f, 1.4f) : 0f;
+            float windDirFactor = windNorm == 0f ? 1.0f
+                : (b.Dir * windNorm > 0f ? 1f + MathF.Abs(windNorm) * 0.22f : MathF.Max(0.68f, 1f - MathF.Abs(windNorm) * 0.16f));
+            b.Phase += dt * (b.Kind == CompanionKind.Rabbit ? 8.5f : 6.5f) * (windDirFactor > 1.05f ? 1.12f : 1.0f);
             float spd = b.Speed
                 * (HasWeather(SceneKind.Storm) && b.Kind == CompanionKind.Cat ? 1.35f : 1.0f)
                 * (b.SlideTimer > 0 ? 1.85f : 1.0f)
-                * (mouseNear ? 1.35f : 1.0f);
+                * (mouseNear ? 1.35f : 1.0f)
+                * windDirFactor;
             b.X += b.Dir * spd * dt;
             if (b.X <= minX) { b.X = minX; b.Dir = 1; b.WaitTimer = Rnd.F(0.4f, 1.4f); b.SlideTimer = 0f; }
             else if (b.X >= maxX) { b.X = maxX; b.Dir = -1; b.WaitTimer = Rnd.F(0.4f, 1.4f); b.SlideTimer = 0f; }
             else if (b.SlideTimer <= 0 && Rnd.F(0, 1) < 0.0045f) b.WaitTimer = Rnd.F(0.6f, 2.0f);
+
+            // Lightning startle or strong wind gust brace jump
+            if (HasWeather(SceneKind.Storm) && StormFlash > 0.72f && b.JumpY <= 0f && b.ActionCooldown <= 0.7f && Rnd.F(0, 1) < 0.10f)
+            {
+                b.JumpVy = Rnd.F(85f, 125f);
+                b.ActionTimer = 0.65f;
+                b.WaitTimer = 0f;
+                if (BuddyEmotesOn && b.EmoteCooldown <= 0f) { SpawnEmote(b.X, b.Y - 26f, 2, 0.85f, 0.94f, 1.0f); b.EmoteCooldown = 2.6f; }
+            }
+            else if (StrongWindActive && MathF.Abs(CurrentWind) > 155f && b.JumpY <= 0f && b.ActionCooldown <= 0.4f && Rnd.F(0, 1) < 0.004f)
+            {
+                b.JumpVy = Rnd.F(55f, 85f);
+                b.ActionTimer = 0.55f;
+            }
 
             // Dynamic puddle ripples, snow footprints, ToyBall chase, and companion meetups
             int col = surf.Col(b.X);
@@ -3967,14 +4025,45 @@ sealed class SnowWorld
                 }
             }
 
-            // Dog chases nearby snowball on same surface
-            if (b.Kind == CompanionKind.Dog && SnowballsOn)
+            // Dog & playful winter buddies chase or nudge loose snowballs on the same surface
+            if (SnowballsOn && (b.Kind == CompanionKind.Dog || b.Kind == CompanionKind.Person || b.Kind == CompanionKind.SnowBuddy))
             {
                 foreach (var sb in Balls)
                 {
-                    if (!sb.Falling && sb.Pile == surf && MathF.Abs(sb.X - b.X) < 120f && MathF.Abs(sb.X - b.X) > sb.R + 14f)
+                    if (sb.Falling || sb.Dragging || sb.Pile != surf) continue;
+                    float sdx = sb.X - b.X;
+                    if (b.Kind == CompanionKind.Dog && MathF.Abs(sdx) < 120f && MathF.Abs(sdx) > sb.R + 14f)
                     {
-                        b.Dir = sb.X > b.X ? 1 : -1;
+                        b.Dir = sdx > 0 ? 1 : -1;
+                        break;
+                    }
+                    if (sb.Below == null && sb.R < 20f && Above(sb) == null && MathF.Abs(sdx) < sb.R + 6f && b.ActionCooldown <= 0.5f)
+                    {
+                        float lo = surf.MinX + sb.R, hi = surf.MinX + surf.Width - sb.R;
+                        if (lo < hi)
+                        {
+                            float oldBx = sb.X, nx = Math.Clamp(oldBx + b.Dir * 10f, lo, hi);
+                            Roll(sb, surf, nx);
+                            Push(sb, oldBx, b.Dir, surf);
+                            b.ActionTimer = 0.38f;
+                        }
+                        break;
+                    }
+                }
+            }
+
+            // Jumping/playing buddies pop nearby floating bubbles in Bubbles mode
+            if (BuddyPlayOn && HasWeather(SceneKind.Bubbles) && (b.JumpY > 4f || b.ActionTimer > 0.15f))
+            {
+                for (int fi = Flakes.Count - 1; fi >= 0; fi--)
+                {
+                    var fl = Flakes[fi];
+                    if (fl.Kind != SceneKind.Bubbles || fl.IsTrail || fl.IsSplash) continue;
+                    float dx = fl.X - b.X, dy = fl.Y - (b.Y - b.JumpY - 12f);
+                    if (dx * dx + dy * dy < 19f * 19f)
+                    {
+                        SpawnSplash(fl.X, fl.Y, 0.72f, 0.94f, 1.0f, 3, 12f, addRipple: false);
+                        Recycle(fi);
                         break;
                     }
                 }
@@ -3990,9 +4079,9 @@ sealed class SnowWorld
             // Weather-unique playful companion interactions (toggled via Buddy Play; in Mix Mode chooses randomly among all active weather games!)
             if (BuddyPlayOn && b.ActionCooldown <= 0f)
             {
-                b.ActionCooldown = Rnd.F(1.8f, 4.8f);
-                // Some buddies stay relaxed walkers (~80% walk for PlayRole==2) so activity feels random and unscripted
-                bool willAct = b.PlayRole != 2 || Rnd.F(0, 1) < 0.25f;
+                b.ActionCooldown = Rnd.F(1.3f, 3.8f);
+                // Relaxed walkers (~36% play chance) join in alongside active players so scenes feel lively & unscripted
+                bool willAct = b.PlayRole != 2 || Rnd.F(0, 1) < 0.36f;
                 if (willAct)
                 {
                     int actN = 0;
@@ -4054,6 +4143,12 @@ sealed class SnowWorld
                             float vy = -0.5f * Cfg.Gravity * 0.45f * flight - 16f;
                             Shots.Add(new BuddyShot { X = b.X + dir * 6f, Y = b.Y - 14f, Vx = vx, Vy = vy, Age = 0, MaxAge = flight + 0.12f, Size = 4.5f, R = 0.97f, G = 0.99f, B = 1.0f, Kind = 0 });
                         }
+                        else if (Rnd.F(0, 1) < 0.30f && Flakes.Count < ParticleCap)
+                        {
+                            // Playful snow-flurry leap kicking up powder clumps into the air
+                            b.ActionTimer = 0.55f; b.JumpVy = Rnd.F(105f, 140f);
+                            for (int k = 0; k < 3; k++) SpawnClump(b.X + b.Dir * 4f, b.Y - 6f, b.Dir * Rnd.F(30f, 80f), -Rnd.F(65f, 115f), b.SurfaceId);
+                        }
                         else
                         {
                             // Even without a nearby partner on that window, playfully scoop & toss a snowball forward
@@ -4064,8 +4159,8 @@ sealed class SnowWorld
                     else if (chosen == 2)
                     {
                         b.JumpVy = Rnd.F(110f, 145f);
-                        b.ActionTimer = 0.50f;
-                        SpawnSplash(b.X, surf.TopY - (col >= 0 ? surf.W[col] : 0f), 0.76f, 0.94f, 1.0f, 7, 20f, addRipple: true, waterSplash: true);
+                        b.ActionTimer = 0.55f;
+                        SpawnSplash(b.X, surf.TopY - (col >= 0 ? surf.W[col] : 0f), 0.76f, 0.94f, 1.0f, 8, 22f, addRipple: true, waterSplash: true);
                         if (BuddyEmotesOn && b.EmoteCooldown <= 0f && Rnd.F(0, 1) < 0.5f) { SpawnEmote(b.X, b.Y - 26f, 1, 0.56f, 0.88f, 1.0f); b.EmoteCooldown = 3.2f; }
                     }
                     else if (chosen == 3)
@@ -4089,16 +4184,24 @@ sealed class SnowWorld
                     {
                         b.JumpVy = Rnd.F(105f, 140f);
                         b.ActionTimer = 0.55f;
-                        bool pink = HasWeather(SceneKind.Blossoms) && (!HasWeather(SceneKind.Leaves) || Rnd.F(0, 1) < 0.5f);
-                        if (col >= 0 && !surf.Occ[col] && surf.L[col] > 0.3f) surf.L[col] = MathF.Max(0, surf.L[col] - 0.35f);
-                        for (int k = 0; k < 4 && Flakes.Count < Cfg.MaxClumps + Cfg.TargetFlakes + 60; k++)
-                            SpawnSweptLeaf(b.X + b.Dir * 5f, b.Y - 6f, b.Dir * Rnd.F(35f, 80f), -Rnd.F(65f, 125f), pink, b.SurfaceId);
+                        if (HasWeather(SceneKind.Leaves) || HasWeather(SceneKind.Blossoms))
+                        {
+                            bool pink = HasWeather(SceneKind.Blossoms) && (!HasWeather(SceneKind.Leaves) || Rnd.F(0, 1) < 0.5f);
+                            if (col >= 0 && !surf.Occ[col] && surf.L[col] > 0.3f) surf.L[col] = MathF.Max(0, surf.L[col] - 0.35f);
+                            for (int k = 0; k < 5 && Flakes.Count < ParticleCap; k++)
+                                SpawnSweptLeaf(b.X + b.Dir * 5f, b.Y - 6f, b.Dir * Rnd.F(35f, 80f) + CurrentWind * 0.25f, -Rnd.F(65f, 125f), pink, b.SurfaceId);
+                        }
+                        else
+                        {
+                            for (int k = 0; k < 4 && Flakes.Count < ParticleCap; k++)
+                                SpawnCascadeAmbient(b.X + b.Dir * 6f, b.Y - 10f, CurrentWind * 0.45f + b.Dir * Rnd.F(30f, 70f), -Rnd.F(45f, 95f), SceneKind.Wind, b.SurfaceId);
+                        }
                     }
                     else if (chosen == 5)
                     {
-                        b.JumpVy = Rnd.F(125f, 160f);
-                        b.ActionTimer = 0.55f;
-                        SpawnBubbleBlast(b.X + b.Dir * 6f, b.Y - 24f, 9f, Rnd.F(0.55f, 1f), Rnd.F(0.75f, 1f), 1.0f);
+                        b.JumpVy = Rnd.F(130f, 165f);
+                        b.ActionTimer = 0.65f;
+                        SpawnBubbleBlast(b.X + b.Dir * 6f, b.Y - 24f, 12f, Rnd.F(0.55f, 1f), Rnd.F(0.75f, 1f), 1.0f);
                     }
                     else if (chosen == 6)
                     {
@@ -5496,6 +5599,7 @@ unsafe static class Render
     {
         var eff = w.EffectiveScene;
         int mixMask = w.MixMode ? w.MixMask : (eff != SceneKind.Off ? (1 << (int)eff) : 0);
+        float windForce = w.StrongWindActive ? Math.Clamp(w.CurrentWind / 170f, -1.2f, 1.45f) : w.CurrentWind / 700f;
         for (int i = 0; i < w.Buddies.Count; i++)
         {
             var b = w.Buddies[i];
@@ -5515,7 +5619,7 @@ unsafe static class Render
             bool perched = b.Kind == CompanionKind.Bird && b.WaitTimer > 0 && b.SurfaceId != -1;
             DrawCompanion(buf, bw, bh, b.Kind, b.Variant, b.Dir, b.Phase, b.WaitTimer, b.SlideTimer, perched,
                           b.R, b.G, b.B, b.AccentR, b.AccentG, b.AccentB, eff, w.Time, s, b.X * s, (b.Y - b.JumpY) * s, w.BuddyHatsOn,
-                          b.LookUpTimer > 0f, b.ActionTimer > 0f, mixMask);
+                          b.LookUpTimer > 0f, b.ActionTimer > 0f, mixMask, windForce);
             clipCount = 0;
         }
     }
@@ -5523,7 +5627,7 @@ unsafe static class Render
     public static void DrawCompanion(uint* buf, int bw, int bh, CompanionKind kind, int variant, int d, float phase,
                                      float waitTimer, float slideTimer, bool perched, float r, float g, float bl,
                                      float ar, float ag, float ab, SceneKind eff, float t, float s, float cx, float cy,
-                                     bool hatOn = false, bool lookUp = false, bool actionOn = false, int mixMask = 0)
+                                     bool hatOn = false, bool lookUp = false, bool actionOn = false, int mixMask = 0, float windForce = 0f)
     {
         bool Has(SceneKind sk) => mixMask != 0 ? (mixMask & (1 << (int)sk)) != 0 : eff == sk;
         bool moving = waitTimer <= 0f;
@@ -5532,44 +5636,56 @@ unsafe static class Render
         bool rainy = Has(SceneKind.Rain) || Has(SceneKind.Storm);
         bool snowy = Has(SceneKind.Snow);
         bool sunny = Has(SceneKind.Sun);
-        bool windy = Has(SceneKind.Wind);
-        bool night = Has(SceneKind.Stars) || Has(SceneKind.Fireflies);
+        bool windy = Has(SceneKind.Wind) || Has(SceneKind.Storm);
+        bool leaves = Has(SceneKind.Leaves);
+        bool blossoms = Has(SceneKind.Blossoms);
+        bool bubbles = Has(SceneKind.Bubbles);
+        bool party = Has(SceneKind.Confetti);
+        bool fireflies = Has(SceneKind.Fireflies);
+        bool night = Has(SceneKind.Stars) || fireflies;
+        float lean = (windy || rainy || snowy) ? Math.Clamp(windForce * 2.1f, -2.5f, 3.4f) * s : 0f;
 
         switch (kind)
         {
             case CompanionKind.Person:
             {
+                float tx = cx + lean * 0.45f;
                 float hipY = cy - 9.2f * s - bob * 0.5f;
-                // Walking legs & boots
+                // Walking legs & weather-styled boots (bright yellow rain boots in rain/storm!)
                 float f1x = cx + stride * 4.4f * s, f2x = cx - stride * 4.4f * s;
-                Line(buf, bw, bh, cx, hipY, f1x, cy - 1.4f * s, 2.3f * s, 0.16f, 0.20f, 0.28f);
-                Line(buf, bw, bh, cx, hipY, f2x, cy - 1.4f * s, 2.3f * s, 0.12f, 0.15f, 0.22f);
-                RoundRect(buf, bw, bh, f1x + d * 0.8f * s, cy - 1.0f * s, 2.0f * s, 1.0f * s, 0.8f * s, 0, f1x, cy, 0.18f, 0.14f, 0.12f);
-                RoundRect(buf, bw, bh, f2x + d * 0.8f * s, cy - 1.0f * s, 2.0f * s, 1.0f * s, 0.8f * s, 0, f2x, cy, 0.14f, 0.11f, 0.10f);
+                Line(buf, bw, bh, tx, hipY, f1x, cy - 1.4f * s, 2.3f * s, 0.16f, 0.20f, 0.28f);
+                Line(buf, bw, bh, tx, hipY, f2x, cy - 1.4f * s, 2.3f * s, 0.12f, 0.15f, 0.22f);
+                float br1 = rainy ? 0.98f : (snowy ? 0.34f : 0.18f), bg1 = rainy ? 0.78f : (snowy ? 0.24f : 0.14f), bb1 = rainy ? 0.16f : (snowy ? 0.18f : 0.12f);
+                RoundRect(buf, bw, bh, f1x + d * 0.8f * s, cy - 1.0f * s, 2.1f * s, 1.1f * s, 0.8f * s, 0, f1x, cy, br1, bg1, bb1);
+                RoundRect(buf, bw, bh, f2x + d * 0.8f * s, cy - 1.0f * s, 2.1f * s, 1.1f * s, 0.8f * s, 0, f2x, cy, br1 * 0.82f, bg1 * 0.82f, bb1 * 0.82f);
 
-                // Coat / Jacket torso with subtle shading & collar
-                float cr = rainy ? ar : (snowy ? r : (sunny ? 0.98f : r));
-                float cg = rainy ? ag : (snowy ? g : (sunny ? 0.68f : g));
-                float cb = rainy ? ab : (snowy ? bl : (sunny ? 0.16f : bl));
-                float coatW = snowy ? 4.6f * s : 3.8f * s;
-                RoundRect(buf, bw, bh, cx, cy - 13.6f * s - bob * 0.5f, coatW, 5.4f * s, 2.4f * s, 0, cx, cy, cr, cg, cb);
-                RoundRect(buf, bw, bh, cx + d * 1.1f * s, cy - 13.6f * s - bob * 0.5f, 1.2f * s, 4.4f * s, 0.6f * s, 0, cx, cy,
+                // Seasonal Coat / Sweater / Cardigan with wind lean
+                float cr = rainy ? ar : (snowy ? r : (sunny ? 0.98f : (blossoms ? 0.96f : (leaves ? 0.86f : r))));
+                float cg = rainy ? ag : (snowy ? g : (sunny ? 0.68f : (blossoms ? 0.62f : (leaves ? 0.42f : g))));
+                float cb = rainy ? ab : (snowy ? bl : (sunny ? 0.16f : (blossoms ? 0.78f : (leaves ? 0.18f : bl))));
+                float coatW = snowy ? 4.6f * s : 3.9f * s;
+                RoundRect(buf, bw, bh, tx, cy - 13.6f * s - bob * 0.5f, coatW, 5.4f * s, 2.4f * s, 0, tx, cy, cr, cg, cb);
+                RoundRect(buf, bw, bh, tx + d * 1.1f * s, cy - 13.6f * s - bob * 0.5f, 1.2f * s, 4.4f * s, 0.6f * s, 0, tx, cy,
                           MathF.Min(1f, cr + 0.14f), MathF.Min(1f, cg + 0.14f), MathF.Min(1f, cb + 0.14f));
+                if (leaves)
+                    Line(buf, bw, bh, tx - 3.6f * s, cy - 13.2f * s - bob * 0.5f, tx + 3.6f * s, cy - 13.2f * s - bob * 0.5f, 1.5f * s, 0.98f, 0.82f, 0.34f);
+                else if (party)
+                    Line(buf, bw, bh, tx - 3.0f * s, cy - 16.0f * s - bob * 0.5f, tx + 3.2f * s, cy - 10.8f * s - bob * 0.5f, 1.6f * s, ar, ag, ab);
                 if (snowy)
                 {
-                    // Fluffy fur collar & winter gloves
-                    RoundRect(buf, bw, bh, cx, cy - 17.8f * s - bob * 0.5f, 4.2f * s, 1.3f * s, 1.0f * s, 0, cx, cy, 0.96f, 0.97f, 0.99f);
+                    // Fluffy fur collar
+                    RoundRect(buf, bw, bh, tx, cy - 17.8f * s - bob * 0.5f, 4.2f * s, 1.3f * s, 1.0f * s, 0, tx, cy, 0.96f, 0.97f, 0.99f);
                 }
-                if (snowy || windy)
+                if (snowy || windy || leaves)
                 {
-                    float sway = windy ? -d * (6.2f + 2.2f * MathF.Sin(t * 9f)) * s : -d * 4.2f * s;
-                    Line(buf, bw, bh, cx - 2.4f * s, cy - 18.0f * s - bob * 0.5f, cx + 2.4f * s, cy - 18.0f * s - bob * 0.5f, 2.3f * s, ar, ag, ab);
-                    Line(buf, bw, bh, cx, cy - 18.0f * s - bob * 0.5f, cx + sway, cy - 14.8f * s - bob * 0.5f, 2.1f * s, ar, ag, ab);
+                    float sway = Math.Clamp(windForce * 5.8f - d * 3.6f + MathF.Sin(t * 10f + phase) * (windy ? 2.4f : 0.8f), -10f, 11f) * s;
+                    Line(buf, bw, bh, tx - 2.4f * s, cy - 18.0f * s - bob * 0.5f, tx + 2.4f * s, cy - 18.0f * s - bob * 0.5f, 2.3f * s, ar, ag, ab);
+                    Line(buf, bw, bh, tx, cy - 18.0f * s - bob * 0.5f, tx + sway, cy - 14.8f * s - bob * 0.5f + (windy ? -0.6f * s : 0f), 2.1f * s, ar, ag, ab);
                 }
 
-                // Head & facial detail (distinct skyward tilt when watching fireworks/stars/aurora)
+                // Head & facial detail (distinct skyward tilt + aerodynamic wind lean)
                 float headY = cy - (lookUp ? 23.0f : 21.8f) * s - bob * 0.5f;
-                float hx0 = cx - (lookUp ? d * 0.9f : 0f) * s;
+                float hx0 = cx + lean - (lookUp ? d * 0.9f : 0f) * s;
                 Circle(buf, bw, bh, hx0, headY, 3.8f * s, 0.96f, 0.80f, 0.68f);
                 Circle(buf, bw, bh, hx0 + d * 1.8f * s, headY - (lookUp ? 0.4f : -0.9f) * s, 1.0f * s, 0.96f, 0.60f, 0.56f, 0.55f);
                 if (snowy)
@@ -5581,31 +5697,49 @@ unsafe static class Render
                 else
                 {
                     RoundRect(buf, bw, bh, hx0 - d * (lookUp ? 1.1f : 0.4f) * s, headY - (lookUp ? 2.1f : 2.4f) * s, 3.6f * s, 1.4f * s, 1.0f * s, 0, hx0, cy, 0.18f, 0.14f, 0.12f);
+                    if (sunny && !rainy && !party && !hatOn)
+                    {
+                        // Breezy golden straw sunhat with coral band
+                        Line(buf, bw, bh, hx0 - 5.2f * s, headY - 2.5f * s, hx0 + 5.2f * s, headY - 2.5f * s, 1.7f * s, 0.96f, 0.82f, 0.44f);
+                        RoundRect(buf, bw, bh, hx0, headY - 3.9f * s, 3.0f * s, 1.5f * s, 1.1f * s, 0, hx0, cy, 0.94f, 0.78f, 0.40f);
+                        Line(buf, bw, bh, hx0 - 2.8f * s, headY - 3.0f * s, hx0 + 2.8f * s, headY - 3.0f * s, 1.0f * s, 0.98f, 0.44f, 0.48f);
+                    }
+                    else if (blossoms)
+                    {
+                        Circle(buf, bw, bh, hx0 - d * 2.1f * s, headY - 2.6f * s, 1.4f * s, 1.0f, 0.72f, 0.86f);
+                    }
+                    else if (party && !rainy && !hatOn)
+                    {
+                        Triangle(buf, bw, bh, hx0 - 2.9f * s, headY - 3.2f * s, hx0 + 2.9f * s, headY - 3.2f * s, hx0, headY - 9.2f * s, ar, ag, ab);
+                        Circle(buf, bw, bh, hx0, headY - 9.4f * s, 1.2f * s, 1.0f, 0.92f, 0.34f);
+                    }
                 }
                 if (sunny)
                     Line(buf, bw, bh, hx0 + d * 0.2f * s, headY - (lookUp ? 1.6f : 0.3f) * s, hx0 + d * 3.4f * s, headY - (lookUp ? 2.2f : 0.3f) * s, 1.6f * s, 0.08f, 0.09f, 0.12f);
                 else
                     Circle(buf, bw, bh, hx0 + d * 1.7f * s, headY - (lookUp ? 1.8f : 0.4f) * s, 0.78f * s, 0.12f, 0.12f, 0.16f);
 
-                // Props: Umbrella in Rain/Storm, Raised/Held Lantern in Night, Sparkler in Fireworks action, or cheering/throwing arm
+                // Props: Wind-tilted Umbrella in Rain/Storm, Bubble Wand, Firefly Jar, Sparkler, Lantern, or Throwing Snowball
                 if (rainy)
                 {
-                    float hx = cx + d * 3.6f * s, hy = cy - 14.5f * s - bob * 0.5f;
-                    float topY = cy - 30.8f * s - bob * 0.5f;
-                    Line(buf, bw, bh, cx, cy - 15.0f * s - bob * 0.5f, hx, hy, 1.5f * s, cr, cg, cb);
-                    Line(buf, bw, bh, hx, hy + 2.0f * s, hx, topY - 1.2f * s, 1.3f * s, 0.32f, 0.34f, 0.40f);
+                    float umbTilt = windy ? Math.Clamp(windForce * 2.8f, -3.4f, 4.4f) * s : 0f;
+                    float flutter = windy ? MathF.Sin(t * 16f + phase) * 0.45f * s : 0f;
+                    float hx = tx + d * 3.6f * s, hy = cy - 14.5f * s - bob * 0.5f;
+                    float topX = hx + umbTilt, topY = cy - 30.8f * s - bob * 0.5f + flutter;
+                    Line(buf, bw, bh, tx, cy - 15.0f * s - bob * 0.5f, hx, hy, 1.5f * s, cr, cg, cb);
+                    Line(buf, bw, bh, hx, hy + 2.0f * s, topX, topY - 1.2f * s, 1.3f * s, 0.32f, 0.34f, 0.40f);
                     // Curved J handle
                     Line(buf, bw, bh, hx, hy + 2.0f * s, hx - d * 1.6f * s, hy + 2.2f * s, 1.4f * s, 0.54f, 0.32f, 0.16f);
                     // Two-tone curved umbrella dome + ribs + rain sheen
-                    RoundRect(buf, bw, bh, hx, topY + 2.4f * s, 12.2f * s, 3.4f * s, 3.2f * s, 0, hx, topY, r, g, bl);
-                    RoundRect(buf, bw, bh, hx, topY + 0.8f * s, 8.6f * s, 2.4f * s, 2.2f * s, 0, hx, topY,
+                    RoundRect(buf, bw, bh, topX, topY + 2.4f * s, 12.4f * s, 3.4f * s, 3.2f * s, 0, topX, topY, r, g, bl);
+                    RoundRect(buf, bw, bh, topX, topY + 0.8f * s, 8.8f * s, 2.4f * s, 2.2f * s, 0, topX, topY,
                               MathF.Min(1f, r + 0.15f), MathF.Min(1f, g + 0.15f), MathF.Min(1f, bl + 0.15f));
-                    Line(buf, bw, bh, hx - 5.5f * s, topY + 4.4f * s, hx, topY - 0.8f * s, 0.8f * s, 0.96f, 0.98f, 1.0f, 0.45f);
-                    Line(buf, bw, bh, hx + 5.5f * s, topY + 4.4f * s, hx, topY - 0.8f * s, 0.8f * s, 0.96f, 0.98f, 1.0f, 0.45f);
+                    Line(buf, bw, bh, topX - 5.5f * s, topY + 4.4f * s, topX, topY - 0.8f * s, 0.8f * s, 0.96f, 0.98f, 1.0f, 0.45f);
+                    Line(buf, bw, bh, topX + 5.5f * s, topY + 4.4f * s, topX, topY - 0.8f * s, 0.8f * s, 0.96f, 0.98f, 1.0f, 0.45f);
                     if (actionOn && lookUp && Has(SceneKind.Fireworks))
                     {
-                        float sx = cx - d * 6.2f * s, sy = cy - 18.8f * s;
-                        Line(buf, bw, bh, cx - d * 1.2f * s, cy - 15.0f * s, sx, sy, 1.4f * s, cr, cg, cb);
+                        float sx = tx - d * 6.2f * s, sy = cy - 18.8f * s;
+                        Line(buf, bw, bh, tx - d * 1.2f * s, cy - 15.0f * s, sx, sy, 1.4f * s, cr, cg, cb);
                         float sp = 0.7f + 0.3f * MathF.Sin(t * 24f);
                         Glow(buf, bw, bh, sx, sy, 8.8f * s * sp, 0.86f, 1.0f, 0.82f, 0.28f);
                         Circle(buf, bw, bh, sx, sy, 1.8f * s, 1.0f, 0.96f, 0.82f);
@@ -5613,29 +5747,49 @@ unsafe static class Render
                 }
                 else if (actionOn && lookUp && Has(SceneKind.Fireworks))
                 {
-                    float sx = cx + d * 7.2f * s, sy = cy - 19.5f * s;
-                    Line(buf, bw, bh, cx + d * 1.5f * s, cy - 15.0f * s, sx, sy, 1.5f * s, cr, cg, cb);
+                    float sx = tx + d * 7.2f * s, sy = cy - 19.5f * s;
+                    Line(buf, bw, bh, tx + d * 1.5f * s, cy - 15.0f * s, sx, sy, 1.5f * s, cr, cg, cb);
                     float sp = 0.7f + 0.3f * MathF.Sin(t * 24f);
                     Glow(buf, bw, bh, sx, sy, 9.5f * s * sp, 0.86f, 1.0f, 0.82f, 0.28f);
                     Circle(buf, bw, bh, sx, sy, 1.9f * s, 1.0f, 0.96f, 0.82f);
                 }
+                else if (actionOn && bubbles)
+                {
+                    float wx = tx + d * 7.6f * s, wy = cy - 20.5f * s;
+                    Line(buf, bw, bh, tx + d * 1.4f * s, cy - 15.0f * s, wx, wy, 1.5f * s, cr, cg, cb);
+                    Circle(buf, bw, bh, wx + d * 0.8f * s, wy - 1.2f * s, 2.4f * s, 0.72f, 0.94f, 1.0f, 0.76f);
+                    Circle(buf, bw, bh, wx + d * 0.4f * s, wy - 1.6f * s, 0.9f * s, 1.0f, 1.0f, 1.0f, 0.92f);
+                }
+                else if (actionOn && fireflies)
+                {
+                    float jx = tx + d * 6.8f * s, jy = cy - 18.2f * s;
+                    Line(buf, bw, bh, tx + d * 1.5f * s, cy - 15.0f * s, jx, jy - 2.2f * s, 1.5f * s, cr, cg, cb);
+                    Glow(buf, bw, bh, jx, jy, 10.0f * s, 0.65f, 0.70f, 1.0f, 0.34f);
+                    RoundRect(buf, bw, bh, jx, jy, 2.0f * s, 2.4f * s, 0.9f * s, 0, jx, jy, 0.74f, 1.0f, 0.42f);
+                }
                 else if (night || Has(SceneKind.Aurora))
                 {
-                    float lx = cx + d * 6.8f * s, ly = cy - (lookUp ? 19.2f : 11.2f) * s - bob * 0.5f;
-                    Line(buf, bw, bh, cx + d * 1.5f * s, cy - 15.0f * s - bob * 0.5f, lx, ly - 3.2f * s, 1.5f * s, cr, cg, cb);
+                    float lx = tx + d * 6.8f * s, ly = cy - (lookUp ? 19.2f : 11.2f) * s - bob * 0.5f;
+                    Line(buf, bw, bh, tx + d * 1.5f * s, cy - 15.0f * s - bob * 0.5f, lx, ly - 3.2f * s, 1.5f * s, cr, cg, cb);
                     Glow(buf, bw, bh, lx, ly, 11.0f * s, 0.58f, 1.0f, 0.82f, 0.32f);
                     RoundRect(buf, bw, bh, lx, ly - 2.6f * s, 2.2f * s, 0.8f * s, 0.5f * s, 0, lx, ly, 0.22f, 0.24f, 0.30f);
                     RoundRect(buf, bw, bh, lx, ly, 1.9f * s, 2.3f * s, 0.7f * s, 0, lx, ly, 1.0f, 0.88f, 0.42f);
                     RoundRect(buf, bw, bh, lx, ly + 2.5f * s, 2.2f * s, 0.7f * s, 0.4f * s, 0, lx, ly, 0.22f, 0.24f, 0.30f);
                 }
+                else if (snowy && actionOn && !lookUp)
+                {
+                    float sx = tx + d * 6.2f * s, sy = cy - 18.8f * s;
+                    Line(buf, bw, bh, tx + d * 1.2f * s, cy - 15.5f * s, sx, sy, 1.6f * s, cr, cg, cb);
+                    Circle(buf, bw, bh, sx + d * 1.2f * s, sy, 2.1f * s, 0.97f, 0.99f, 1.0f);
+                }
                 else if (lookUp || actionOn)
                 {
-                    // Cheering / pointing skyward or throwing motion arm
-                    Line(buf, bw, bh, cx + d * 1.2f * s, cy - 15.5f * s - bob * 0.5f, cx + d * 6.4f * s, cy - (lookUp ? 22.8f : 18.8f) * s, 1.6f * s, cr, cg, cb);
+                    Line(buf, bw, bh, tx + d * 1.2f * s, cy - 15.5f * s - bob * 0.5f, tx + d * 6.4f * s, cy - (lookUp ? 22.8f : 18.8f) * s, 1.6f * s, cr, cg, cb);
                 }
                 else
                 {
-                    Line(buf, bw, bh, cx, cy - 15.5f * s - bob * 0.5f, cx - stride * 4.0f * s, cy - 10.8f * s, 1.6f * s, cr, cg, cb);
+                    Line(buf, bw, bh, tx, cy - 15.5f * s - bob * 0.5f, tx - stride * 4.0f * s, cy - 10.8f * s, 1.6f * s, cr, cg, cb);
+                    if (snowy) Circle(buf, bw, bh, tx - stride * 4.0f * s, cy - 10.8f * s, 1.4f * s, ar, ag, ab);
                 }
                 break;
             }
@@ -5644,25 +5798,28 @@ unsafe static class Render
                 float bodyY = cy - 6.4f * s - bob * 0.5f;
                 Line(buf, bw, bh, cx - 4.6f * s, bodyY + 1.5f * s, cx - 4.6f * s - stride * 2.6f * s, cy - 0.8f * s, 1.7f * s, r, g, bl);
                 Line(buf, bw, bh, cx + 4.6f * s, bodyY + 1.5f * s, cx + 4.6f * s + stride * 2.6f * s, cy - 0.8f * s, 1.7f * s, r, g, bl);
-                // Expressive curved tail
-                float tailSway = MathF.Sin(t * 4.5f + phase) * 3.0f * s;
-                Line(buf, bw, bh, cx - d * 6.5f * s, bodyY - 0.5f * s, cx - d * 10.2f * s, bodyY - 4.8f * s + tailSway * 0.6f, 1.8f * s, r, g, bl);
-                Line(buf, bw, bh, cx - d * 10.2f * s, bodyY - 4.8f * s + tailSway * 0.6f, cx - d * 12.2f * s, bodyY - 8.0f * s + tailSway, 1.6f * s, r, g, bl);
+                // Expressive curved wind-swayed tail
+                float tailSway = MathF.Sin(t * 4.5f + phase) * 3.0f * s + windForce * 1.8f * s;
+                float tailXShift = windForce * 2.2f * s;
+                Line(buf, bw, bh, cx - d * 6.5f * s, bodyY - 0.5f * s, cx - d * 10.2f * s + tailXShift * 0.5f, bodyY - 4.8f * s + tailSway * 0.6f, 1.8f * s, r, g, bl);
+                Line(buf, bw, bh, cx - d * 10.2f * s + tailXShift * 0.5f, bodyY - 4.8f * s + tailSway * 0.6f, cx - d * 12.2f * s + tailXShift, bodyY - 8.0f * s + tailSway, 1.6f * s, r, g, bl);
                 RoundRect(buf, bw, bh, cx, bodyY, 7.2f * s, 3.4f * s, 2.9f * s, 0, cx, cy, r, g, bl);
                 // Tabby stripes + chest bib
                 Line(buf, bw, bh, cx - 1.5f * s, bodyY - 2.6f * s, cx - 1.5f * s, bodyY - 0.5f * s, 1.1f * s, r * 0.68f, g * 0.68f, bl * 0.68f);
                 Line(buf, bw, bh, cx + 1.5f * s, bodyY - 2.6f * s, cx + 1.5f * s, bodyY - 0.5f * s, 1.1f * s, r * 0.68f, g * 0.68f, bl * 0.68f);
                 Circle(buf, bw, bh, cx + d * 4.8f * s, bodyY + 0.8f * s, 2.0f * s, ar, ag, ab);
-                float hx = cx + d * 6.4f * s, hy = bodyY - 3.9f * s;
+                float hx = cx + lean * 0.4f + d * 6.4f * s, hy = bodyY - 3.9f * s;
                 Circle(buf, bw, bh, hx, hy, 3.8f * s, r, g, bl);
-                // Outer & pink inner ears
+                // Outer & pink inner ears + fine whiskers
                 Triangle(buf, bw, bh, hx - 2.7f * s, hy - 2.2f * s, hx - 1.3f * s, hy - 6.0f * s, hx + 0.1f * s, hy - 2.2f * s, r, g, bl);
                 Triangle(buf, bw, bh, hx + 0.1f * s, hy - 2.2f * s, hx + 1.8f * s, hy - 6.0f * s, hx + 2.9f * s, hy - 2.2f * s, r, g, bl);
                 Triangle(buf, bw, bh, hx + 0.6f * s, hy - 2.6f * s, hx + 1.6f * s, hy - 4.8f * s, hx + 2.3f * s, hy - 2.6f * s, 0.98f, 0.65f, 0.72f);
-                Circle(buf, bw, bh, hx + d * 1.5f * s, hy - 0.6f * s, 0.85f * s, night ? 0.62f : 0.14f, night ? 0.98f : 0.16f, night ? 0.40f : 0.18f);
+                Line(buf, bw, bh, hx + d * 2.2f * s, hy + 0.6f * s, hx + d * 4.6f * s, hy + 0.2f * s, 0.65f * s, 0.92f, 0.92f, 0.96f, 0.75f);
+                Line(buf, bw, bh, hx + d * 2.2f * s, hy + 1.2f * s, hx + d * 4.5f * s, hy + 1.5f * s, 0.65f * s, 0.92f, 0.92f, 0.96f, 0.75f);
+                Circle(buf, bw, bh, hx + d * 1.5f * s, hy - 0.6f * s, 0.85f * s, night || Has(SceneKind.Aurora) ? 0.62f : 0.14f, night || Has(SceneKind.Aurora) ? 0.98f : 0.16f, night || Has(SceneKind.Aurora) ? 0.40f : 0.18f);
                 Circle(buf, bw, bh, hx + d * 3.1f * s, hy + 0.4f * s, 0.65f * s, 0.98f, 0.58f, 0.66f);
-                if (snowy || rainy)
-                    Line(buf, bw, bh, hx - 2.2f * s, hy + 2.7f * s, hx + 2.2f * s, hy + 2.7f * s, 1.9f * s, rainy ? 0.22f : 0.90f, rainy ? 0.72f : 0.22f, rainy ? 0.96f : 0.24f);
+                if (snowy || rainy || leaves || windy)
+                    Line(buf, bw, bh, hx - 2.2f * s, hy + 2.7f * s, hx + 2.2f * s, hy + 2.7f * s, 1.9f * s, rainy ? 0.22f : (leaves ? 0.96f : 0.90f), rainy ? 0.72f : (leaves ? 0.52f : 0.22f), rainy ? 0.96f : (leaves ? 0.18f : 0.24f));
                 break;
             }
             case CompanionKind.Dog:
@@ -5671,24 +5828,24 @@ unsafe static class Render
                 Line(buf, bw, bh, cx - 5.6f * s, bodyY + 2.0f * s, cx - 5.6f * s - stride * 3.3f * s, cy - 0.8f * s, 2.1f * s, r, g, bl);
                 Line(buf, bw, bh, cx + 5.6f * s, bodyY + 2.0f * s, cx + 5.6f * s + stride * 3.3f * s, cy - 0.8f * s, 2.1f * s, r, g, bl);
                 float wag = MathF.Sin(t * 12f + phase) * 2.5f * s;
-                Line(buf, bw, bh, cx - d * 7.6f * s, bodyY - 1.0f * s, cx - d * 11.4f * s, bodyY - 5.4f * s + wag, 2.1f * s, r, g, bl);
+                Line(buf, bw, bh, cx - d * 7.6f * s, bodyY - 1.0f * s, cx - d * 11.4f * s + windForce * 1.8f * s, bodyY - 5.4f * s + wag, 2.1f * s, r, g, bl);
                 RoundRect(buf, bw, bh, cx, bodyY, 8.4f * s, 3.9f * s, 3.1f * s, 0, cx, cy, snowy ? ar : r, snowy ? ag : g, snowy ? ab : bl);
                 Circle(buf, bw, bh, cx - d * 2.0f * s, bodyY - 1.4f * s, 2.2f * s, r * 0.72f, g * 0.72f, bl * 0.72f);
-                float hx = cx + d * 7.3f * s, hy = bodyY - 4.1f * s;
+                float hx = cx + lean * 0.4f + d * 7.3f * s, hy = bodyY - 4.1f * s;
                 Circle(buf, bw, bh, hx, hy, 4.1f * s, r, g, bl);
-                // Muzzle + nose + collar tag
+                // Muzzle + windblown ear + seasonal collar bandana
                 RoundRect(buf, bw, bh, hx + d * 2.8f * s, hy + 0.6f * s, 2.0f * s, 1.5f * s, 1.2f * s, 0, hx, hy, 0.96f, 0.88f, 0.76f);
-                RoundRect(buf, bw, bh, hx - d * 1.4f * s, hy + 0.8f * s, 1.6f * s, 2.9f * s, 1.2f * s, 0, hx, hy, r * 0.66f, g * 0.66f, bl * 0.66f);
+                RoundRect(buf, bw, bh, hx - d * 1.4f * s + windForce * 1.1f * s, hy + 0.8f * s, 1.6f * s, 2.9f * s, 1.2f * s, windForce * 0.25f, hx, hy, r * 0.66f, g * 0.66f, bl * 0.66f);
                 Circle(buf, bw, bh, hx + d * 4.4f * s, hy - 0.1f * s, 1.1f * s, 0.12f, 0.12f, 0.14f);
                 Circle(buf, bw, bh, hx + d * 1.6f * s, hy - 1.3f * s, 0.85f * s, 0.10f, 0.10f, 0.12f);
-                Line(buf, bw, bh, hx - 2.2f * s, hy + 3.0f * s, hx + 2.0f * s, hy + 3.0f * s, 1.8f * s, ar, ag, ab);
+                Line(buf, bw, bh, hx - 2.2f * s, hy + 3.0f * s, hx + 2.0f * s, hy + 3.0f * s, 1.9f * s, rainy ? 0.18f : ar, rainy ? 0.74f : ag, rainy ? 0.96f : ab);
                 Circle(buf, bw, bh, hx + d * 1.8f * s, hy + 4.2f * s, 0.95f * s, 0.98f, 0.82f, 0.22f);
                 break;
             }
             case CompanionKind.Bird:
             {
                 bool owl = Has(SceneKind.Stars);
-                float flap = perched ? 1.5f * s : MathF.Sin(phase) * 6.8f * s;
+                float flap = perched ? 1.5f * s : MathF.Sin(phase) * (windy ? 8.2f : 6.8f) * s;
                 float br = owl ? 0.56f : r, bg2 = owl ? 0.44f : g, bb = owl ? 0.34f : bl;
                 float by = perched ? cy - 4.5f * s : cy;
                 if (perched)
@@ -5704,9 +5861,13 @@ unsafe static class Render
                     Triangle(buf, bw, bh, cx + d * 3.2f * s, by - 3.6f * s, cx + d * 3.8f * s, by - 6.2f * s, cx + d * 4.8f * s, by - 3.6f * s, br, bg2, bb);
                     Triangle(buf, bw, bh, cx + d * 5.2f * s, by - 3.6f * s, cx + d * 6.0f * s, by - 6.2f * s, cx + d * 6.8f * s, by - 3.6f * s, br, bg2, bb);
                 }
+                else if (sunny || blossoms)
+                {
+                    Triangle(buf, bw, bh, cx + d * 3.4f * s, by - 4.0f * s, cx + d * 4.6f * s, by - 6.8f * s, cx + d * 5.8f * s, by - 4.0f * s, ar, ag, ab);
+                }
                 // Flapping wing + feather tip
                 Line(buf, bw, bh, cx - d * 1.4f * s, by - 0.5f * s, cx - d * 4.8f * s, by - 4.6f * s + flap, 2.7f * s, br * 0.84f, bg2 * 0.84f, bb * 0.84f);
-                Line(buf, bw, bh, cx - d * 5.8f * s, by, cx - d * 10.6f * s, by - 1.8f * s, 2.1f * s, br * 0.72f, bg2 * 0.72f, bb * 0.72f);
+                Line(buf, bw, bh, cx - d * 5.8f * s, by, cx - d * 10.6f * s + windForce * 1.5f * s, by - 1.8f * s, 2.1f * s, br * 0.72f, bg2 * 0.72f, bb * 0.72f);
                 Triangle(buf, bw, bh, cx + d * 7.8f * s, by - 2.1f * s, cx + d * 11.2f * s, by - 1.2f * s, cx + d * 7.8f * s, by - 0.2f * s, ar, ag, ab);
                 Circle(buf, bw, bh, cx + d * 6.0f * s, by - 2.3f * s, owl ? 1.3f * s : 0.8f * s, owl ? 1.0f : 0.10f, owl ? 0.88f : 0.10f, owl ? 0.25f : 0.12f);
                 break;
@@ -5715,13 +5876,15 @@ unsafe static class Render
             {
                 if (slideTimer > 0f)
                 {
-                    // Joyful belly-slide pose
+                    // Joyful belly-slide pose with trailing scarf
                     float bodyY = cy - 4.4f * s;
                     RoundRect(buf, bw, bh, cx, bodyY, 8.8f * s, 4.2f * s, 3.6f * s, 0, cx, bodyY, r, g, bl);
                     RoundRect(buf, bw, bh, cx + d * 0.5f * s, bodyY + 1.4f * s, 6.8f * s, 2.0f * s, 1.6f * s, 0, cx, bodyY, 0.96f, 0.97f, 0.99f);
                     Circle(buf, bw, bh, cx + d * 7.8f * s, bodyY - 2.0f * s, 3.6f * s, r, g, bl);
                     Triangle(buf, bw, bh, cx + d * 10.8f * s, bodyY - 2.4f * s, cx + d * 14.0f * s, bodyY - 1.6f * s, cx + d * 10.8f * s, bodyY - 0.8f * s, ar, ag, ab);
                     Circle(buf, bw, bh, cx + d * 9.0f * s, bodyY - 2.8f * s, 0.8f * s, 0.98f, 0.98f, 1.0f);
+                    if (snowy || windy)
+                        Line(buf, bw, bh, cx + d * 4.5f * s, bodyY - 2.2f * s, cx - d * 3.8f * s + windForce * 3.2f * s, bodyY - 4.4f * s, 1.9f * s, 0.92f, 0.22f, 0.26f);
                 }
                 else
                 {
@@ -5735,7 +5898,12 @@ unsafe static class Render
                     Circle(buf, bw, bh, cx + d * 1.8f * s, cy - 17.0f * s - bob * 0.4f, 2.2f * s, 0.96f, 0.97f, 0.99f);
                     Triangle(buf, bw, bh, cx + d * 3.8f * s, cy - 17.8f * s, cx + d * 7.4f * s, cy - 16.8f * s, cx + d * 3.8f * s, cy - 15.8f * s, ar, ag, ab);
                     Circle(buf, bw, bh, cx + d * 2.2f * s, cy - 18.4f * s, 0.8f * s, 0.12f, 0.14f, 0.18f);
-                    if (snowy) Line(buf, bw, bh, cx - 3.6f * s, cy - 13.8f * s, cx + 3.6f * s, cy - 13.8f * s, 2.1f * s, 0.92f, 0.22f, 0.26f);
+                    Circle(buf, bw, bh, cx + d * 1.9f * s, cy - 16.4f * s, 0.9f * s, 0.98f, 0.56f, 0.64f, 0.65f);
+                    if (snowy || windy)
+                    {
+                        Line(buf, bw, bh, cx - 3.6f * s, cy - 13.8f * s, cx + 3.6f * s, cy - 13.8f * s, 2.1f * s, 0.92f, 0.22f, 0.26f);
+                        Line(buf, bw, bh, cx - d * 1.0f * s, cy - 13.8f * s, cx - d * 5.2f * s + windForce * 3.6f * s, cy - 11.2f * s, 1.8f * s, 0.92f, 0.22f, 0.26f);
+                    }
                 }
                 break;
             }
@@ -5747,8 +5915,10 @@ unsafe static class Render
                 RoundRect(buf, bw, bh, cx, bodyY, 5.8f * s, 4.1f * s, 3.6f * s, 0, cx, bodyY, r, g, bl);
                 float hx = cx + d * 4.6f * s, hy = bodyY - 3.7f * s;
                 Circle(buf, bw, bh, hx, hy, 3.5f * s, r, g, bl);
-                RoundRect(buf, bw, bh, hx - d * 1.4f * s, hy - 5.8f * s, 1.3f * s, 3.8f * s, 1.0f * s, -d * 0.16f, hx, hy, r, g, bl);
-                RoundRect(buf, bw, bh, hx + d * 0.5f * s, hy - 5.5f * s, 1.2f * s, 3.5f * s, 1.0f * s, d * 0.10f, hx, hy, ar, ag, ab);
+                float earTilt = Math.Clamp(windForce * 0.24f, -0.35f, 0.45f);
+                RoundRect(buf, bw, bh, hx - d * 1.4f * s + windForce * 1.2f * s, hy - 5.8f * s, 1.3f * s, 3.8f * s, 1.0f * s, -d * 0.16f + earTilt, hx, hy, r, g, bl);
+                RoundRect(buf, bw, bh, hx + d * 0.5f * s + windForce * 1.0f * s, hy - 5.5f * s, 1.2f * s, 3.5f * s, 1.0f * s, d * 0.10f + earTilt, hx, hy, ar, ag, ab);
+                if (blossoms) Circle(buf, bw, bh, hx - d * 0.8f * s, hy - 2.6f * s, 1.4f * s, 1.0f, 0.68f, 0.84f);
                 Circle(buf, bw, bh, hx + d * 3.0f * s, hy + 0.3f * s, 0.7f * s, 0.98f, 0.55f, 0.68f);
                 Circle(buf, bw, bh, hx + d * 1.8f * s, hy - 0.6f * s, 0.75f * s, 0.14f, 0.14f, 0.18f);
                 break;
@@ -5758,12 +5928,12 @@ unsafe static class Render
                 float bodyY = cy - 6.8f * s - bob * 0.5f;
                 Line(buf, bw, bh, cx - 5.0f * s, bodyY + 1.6f * s, cx - 5.0f * s - stride * 3.1f * s, cy - 0.8f * s, 1.7f * s, 0.16f, 0.16f, 0.20f);
                 Line(buf, bw, bh, cx + 5.0f * s, bodyY + 1.6f * s, cx + 5.0f * s + stride * 3.1f * s, cy - 0.8f * s, 1.7f * s, 0.16f, 0.16f, 0.20f);
-                float sway = MathF.Sin(t * 4f + phase) * 1.8f * s;
-                RoundRect(buf, bw, bh, cx - d * 9.5f * s, bodyY - 1.5f * s + sway, 5.4f * s, 2.3f * s, 2.0f * s, -d * 0.25f, cx, bodyY, r, g, bl);
-                Circle(buf, bw, bh, cx - d * 13.4f * s, bodyY - 2.4f * s + sway, 1.9f * s, ar, ag, ab);
+                float sway = MathF.Sin(t * 4f + phase) * 1.8f * s + windForce * 1.5f * s;
+                RoundRect(buf, bw, bh, cx - d * 9.5f * s + windForce * 1.6f * s, bodyY - 1.5f * s + sway, 5.4f * s, 2.3f * s, 2.0f * s, -d * 0.25f, cx, bodyY, r, g, bl);
+                Circle(buf, bw, bh, cx - d * 13.4f * s + windForce * 2.1f * s, bodyY - 2.4f * s + sway, 1.9f * s, ar, ag, ab);
                 RoundRect(buf, bw, bh, cx, bodyY, 7.8f * s, 3.5f * s, 2.8f * s, 0, cx, cy, r, g, bl);
                 Circle(buf, bw, bh, cx + d * 5.2f * s, bodyY + 0.6f * s, 2.2f * s, ar, ag, ab);
-                float hx = cx + d * 7.0f * s, hy = bodyY - 3.6f * s;
+                float hx = cx + lean * 0.35f + d * 7.0f * s, hy = bodyY - 3.6f * s;
                 Circle(buf, bw, bh, hx, hy, 3.7f * s, r, g, bl);
                 Circle(buf, bw, bh, hx + d * 2.4f * s, hy + 0.9f * s, 1.9f * s, ar, ag, ab);
                 Triangle(buf, bw, bh, hx - 2.2f * s, hy - 2.2f * s, hx - 0.8f * s, hy - 6.2f * s, hx + 0.8f * s, hy - 2.2f * s, r, g, bl);
@@ -5777,7 +5947,8 @@ unsafe static class Render
                 Circle(buf, bw, bh, cx - 1.6f * s, cy - 1.0f * s, 1.5f * s, ar, ag, ab);
                 Circle(buf, bw, bh, cx + 1.6f * s, cy - 1.0f * s, 1.5f * s, ar, ag, ab);
                 RoundRect(buf, bw, bh, cx, bodyY, 6.4f * s, 3.7f * s, 3.2f * s, 0, cx, bodyY, r, g, bl);
-                RoundRect(buf, bw, bh, cx - d * 1.0f * s, bodyY - 0.3f * s, 3.4f * s, 1.8f * s, 1.4f * s, 0, cx, bodyY,
+                float wingLift = (actionOn || windy) ? -MathF.Abs(MathF.Sin(t * 20f + phase)) * 2.8f * s : 0f;
+                RoundRect(buf, bw, bh, cx - d * 1.0f * s, bodyY - 0.3f * s + wingLift, 3.4f * s, 1.8f * s, 1.4f * s, 0, cx, bodyY,
                           MathF.Min(1f, r + 0.12f), MathF.Min(1f, g + 0.10f), MathF.Min(1f, bl + 0.12f));
                 float hx = cx + d * 4.6f * s, hy = bodyY - 4.5f * s;
                 Circle(buf, bw, bh, hx, hy, 3.3f * s, r, g, bl);
@@ -5799,20 +5970,23 @@ unsafe static class Render
             {
                 float hop = moving ? MathF.Abs(MathF.Sin(phase)) * 3.2f * s : 0f;
                 Circle(buf, bw, bh, cx, cy - 5.9f * s - hop, 5.9f * s, r, g, bl);
-                Circle(buf, bw, bh, cx, cy - 14.6f * s - hop, 4.3f * s, r, g, bl);
-                // Twig arms
-                Line(buf, bw, bh, cx - 5.2f * s, cy - 7.5f * s - hop, cx - 8.6f * s, cy - 10.6f * s - hop, 1.1f * s, 0.42f, 0.28f, 0.16f);
-                Line(buf, bw, bh, cx + 5.2f * s, cy - 7.5f * s - hop, cx + 8.6f * s, cy - 10.6f * s - hop, 1.1f * s, 0.42f, 0.28f, 0.16f);
-                // Cozy scarf & earmuffs
+                Circle(buf, bw, bh, cx + lean * 0.4f, cy - 14.6f * s - hop, 4.3f * s, r, g, bl);
+                // Twig arms wave cheerfully when playing!
+                float armWave = actionOn ? -4.2f * s + MathF.Sin(t * 22f) * 2.0f * s : 0f;
+                Line(buf, bw, bh, cx - 5.2f * s, cy - 7.5f * s - hop, cx - 8.6f * s, cy - 10.6f * s - hop + armWave, 1.1f * s, 0.42f, 0.28f, 0.16f);
+                Line(buf, bw, bh, cx + 5.2f * s, cy - 7.5f * s - hop, cx + 8.6f * s, cy - 10.6f * s - hop + armWave, 1.1f * s, 0.42f, 0.28f, 0.16f);
+                // Cozy wind-whipped scarf & carrot nose
+                float scSway = Math.Clamp(windForce * 4.5f - d * 2.8f + MathF.Sin(t * 9f) * 1.2f, -8f, 9f) * s;
                 Line(buf, bw, bh, cx - 3.8f * s, cy - 10.7f * s - hop, cx + 3.8f * s, cy - 10.7f * s - hop, 2.3f * s, ar, ag, ab);
-                Line(buf, bw, bh, cx - 1.5f * s, cy - 10.7f * s - hop, cx - d * 3.2f * s, cy - 7.4f * s - hop, 1.8f * s, ar, ag, ab);
-                Triangle(buf, bw, bh, cx + d * 1.5f * s, cy - 14.9f * s - hop, cx + d * 5.4f * s, cy - 14.3f * s - hop, cx + d * 1.5f * s, cy - 13.7f * s - hop, 0.96f, 0.52f, 0.13f);
-                Circle(buf, bw, bh, cx + d * 1.8f * s, cy - 13.5f * s - hop, 0.9f * s, 0.98f, 0.56f, 0.62f, 0.65f);
+                Line(buf, bw, bh, cx - 1.5f * s, cy - 10.7f * s - hop, cx + scSway, cy - 7.4f * s - hop, 1.8f * s, ar, ag, ab);
+                float nhx = cx + lean * 0.4f;
+                Triangle(buf, bw, bh, nhx + d * 1.5f * s, cy - 14.9f * s - hop, nhx + d * 5.4f * s, cy - 14.3f * s - hop, nhx + d * 1.5f * s, cy - 13.7f * s - hop, 0.96f, 0.52f, 0.13f);
+                Circle(buf, bw, bh, nhx + d * 1.8f * s, cy - 13.5f * s - hop, 0.9f * s, 0.98f, 0.56f, 0.62f, 0.65f);
                 if (sunny)
-                    Line(buf, bw, bh, cx + d * 0.2f * s, cy - 15.9f * s - hop, cx + d * 3.5f * s, cy - 15.9f * s - hop, 1.5f * s, 0.08f, 0.09f, 0.12f);
+                    Line(buf, bw, bh, nhx + d * 0.2f * s, cy - 15.9f * s - hop, nhx + d * 3.5f * s, cy - 15.9f * s - hop, 1.5f * s, 0.08f, 0.09f, 0.12f);
                 else
-                    Circle(buf, bw, bh, cx + d * 1.6f * s, cy - 15.9f * s - hop, 0.75f * s, 0.10f, 0.10f, 0.14f);
-                Circle(buf, bw, bh, cx, cy - 19.0f * s - hop, 2.3f * s, ar, ag, ab);
+                    Circle(buf, bw, bh, nhx + d * 1.6f * s, cy - 15.9f * s - hop, 0.75f * s, 0.10f, 0.10f, 0.14f);
+                Circle(buf, bw, bh, nhx, cy - 19.0f * s - hop, 2.3f * s, ar, ag, ab);
                 break;
             }
         }
@@ -5845,8 +6019,8 @@ unsafe static class Render
                 _ => cy - 22.0f * s
             };
             float hcx = cx + hxOff;
-            bool party = eff is SceneKind.Confetti or SceneKind.Fireworks;
-            float hr = party ? ar : 0.90f, hg = party ? ag : 0.16f, hb = party ? ab : 0.20f;
+            bool festiveHat = Has(SceneKind.Confetti) || Has(SceneKind.Fireworks);
+            float hr = festiveHat ? ar : 0.90f, hg = festiveHat ? ag : 0.16f, hb = festiveHat ? ab : 0.20f;
             Triangle(buf, bw, bh, hcx - 3.4f * s, hyTop, hcx + 3.4f * s, hyTop, hcx - d * 1.0f * s, hyTop - 6.8f * s, hr, hg, hb);
             Line(buf, bw, bh, hcx - 3.6f * s, hyTop, hcx + 3.6f * s, hyTop, 1.7f * s, 0.98f, 0.98f, 1.0f);
             Circle(buf, bw, bh, hcx - d * 1.0f * s, hyTop - 7.1f * s, 1.35f * s, 1.0f, 1.0f, 1.0f);
