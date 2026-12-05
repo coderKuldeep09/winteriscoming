@@ -1,0 +1,16 @@
+WinterIsComing - Portable Share Package (Windows 10 / 11 x64)
+================================================================
+
+No .NET installation required!
+
+HOW TO SHARE / RUN:
+1. Keep "WinterIsComing.exe" and the "wallpapers" folder together inside the same folder (or ZIP this whole "send exe" folder before sharing).
+2. Double-click "WinterIsComing.exe".
+3. Click the Snowflake icon in the Windows system tray (bottom right near the clock, click ^ if hidden) to open controls.
+
+HIGHLIGHTS & CONTROLS:
+- Scene Tab: Choose any of 13 live weather scenes or turn ON "Mix Weathers" to combine weathers (e.g. Storm + Wind, Snow + Rain, Aurora + Snow) with automatic smart 4K wallpapers.
+- Mouse Physics: Hover or sweep your cursor through falling snow, petals, leaves, confetti, bubbles, and rain to create fluid vortices, ripples, and splashes. Drag windows to spill accumulated snow & water!
+- Effects Tab: Customize Mouse Trails, Splash Intensity, and fine-tune Snow/Water Layer Depth with presets or the smooth Custom Depth slider.
+- Vehicles & Buddies Tabs: Pick desktop snow vehicles, toggle living weather-styled companions, Weather Play games, Emotes, and Toy Ball.
+- Focus Tab: Adjust Weather Density smoothly (120-1200 slider), Screen Dimmer, Cozy Sound, Live Weather, 144 Hz Smooth mode, Focus Timer, and Hotkey (Ctrl+Shift+W).

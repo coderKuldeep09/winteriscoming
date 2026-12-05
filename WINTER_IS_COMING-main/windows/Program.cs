@@ -30,7 +30,7 @@ static class Cfg
     public const float TaskbarPileMax = 18;        // max snow height on the taskbar
     public const float TaskbarGain = 2.0f;         // snow on the taskbar builds up this much faster
     public const float Gravity = 900;              // gravity for snow sliding off
-    public const float PollInterval = 1f / 30f;    // how often window positions are checked (s)
+    public const float PollInterval = 1f / 60f;    // smooth 60Hz window position tracking
     public const int MaxClumps = 2200;             // max number of falling clumps/drops at once
     public const float FallSpeed = 1.5f;           // falling speed multiplier
     public const bool FlakesInFront = false;       // keep weather particles behind/outside open app windows
@@ -74,7 +74,7 @@ enum WindowLook { None = 0, Rainbow = 1, Flashlight = 2, GlowFrame = 3, Icicles 
 
 sealed class Flake
 {
-    public float X, Y, Vx, Vy;
+    public float X, Y, Vx, Vy, ImpVx, ImpVy;
     public float Size = 4, Alpha = 1;
     public float SwayAmp, SwayFreq = 1, Phase, WindFactor = 1;
     public int Layer;                // 0 far, 1 middle, 2 near
@@ -761,6 +761,8 @@ sealed class SnowWorld
     Flake Obtain()
     {
         var f = pool.Count > 0 ? pool.Pop() : new Flake();
+        f.ImpVx = 0f;
+        f.ImpVy = 0f;
         Flakes.Add(f);
         return f;
     }
@@ -1569,47 +1571,81 @@ sealed class SnowWorld
 
     void SweepWithMouse(float mx, float my, float dt)
     {
-        if (float.IsNaN(prevSweepX)) return;
+        if (float.IsNaN(prevSweepX)) { prevSweepX = mx; prevSweepY = my; }
         float mdx = mx - prevSweepX, mdy = my - prevSweepY;
         float dist2 = mdx * mdx + mdy * mdy;
-        if (dist2 < 0.25f) return;
+        float invDt = 1f / MathF.Max(dt, 0.004f);
+        float vmx = Math.Clamp(mdx * invDt, -1100f, 1100f);
+        float vmy = Math.Clamp(mdy * invDt, -1100f, 1100f);
+        float moveSpd = MathF.Sqrt(vmx * vmx + vmy * vmy);
 
-        float invDt = 1f / MathF.Max(dt, 0.003f);
-        float vmx = mdx * invDt, vmy = mdy * invDt;
-
-        // 1. Brush / scatter mid-air particles & resting petals around cursor
-        const float r2 = 44f * 44f;
+        // 1. Real aerodynamic hover cushion + vortex wake on ALL falling/drifting particles (works both stationary hover & fast sweep!)
+        const float maxR = 112f, r2 = maxR * maxR;
+        const float hoverR = 82f;
         for (int i = Flakes.Count - 1; i >= 0; i--)
         {
             var f = Flakes[i];
-            if (f.IsTrail || f.IsSplash || f.Kind == SceneKind.Bubbles) continue;
+            if (f.IsTrail || f.IsRocket) continue;
+            if ((f.Kind == SceneKind.Stars || f.Kind == SceneKind.Aurora) && f.Vx == 0f && !f.Clump) continue;
             float dx = f.X - mx, dy = f.Y - my;
             float d2 = dx * dx + dy * dy;
             if (d2 >= r2) continue;
 
+            float dist = MathF.Max(5f, MathF.Sqrt(d2));
+            float inv = 1f / dist;
+            float nx = dx * inv, ny = dy * inv;
+            float tx = -ny, ty = nx;
+            float k = 1f - dist / maxR;
+
             if (f.Resting)
             {
-                f.Resting = false;
-                f.IgnoreId = f.RestSurfaceId; f.IgnoreUntil = t + 0.45f;
-                f.RestSurfaceId = -1;
-                f.Vx = Math.Clamp(vmx * 0.20f, -260, 260) + Rnd.F(-35, 35);
-                f.Vy = -Rnd.F(35, 85) + Math.Clamp(vmy * 0.08f, -80, 40);
-                f.Spin = Rnd.F(-5f, 5f);
+                if (dist2 >= 0.08f)
+                {
+                    f.Resting = false;
+                    f.IgnoreId = f.RestSurfaceId; f.IgnoreUntil = t + 0.45f;
+                    f.RestSurfaceId = -1;
+                    f.Vx = Math.Clamp(vmx * 0.25f, -280f, 280f) + Rnd.F(-35f, 35f);
+                    f.Vy = -Rnd.F(42f, 98f) + Math.Clamp(vmy * 0.10f, -85f, 40f);
+                    f.Spin = Rnd.F(-6f, 6f);
+                }
             }
-            else if ((f.Kind == SceneKind.Rain || f.Kind == SceneKind.Storm) && d2 < 520f)
+            else if ((f.Kind == SceneKind.Rain || f.Kind == SceneKind.Storm) && !f.IsSplash)
             {
-                float sProb = SplashLevel == 0 ? 0f : (SplashLevel == 1 ? 0.22f : (SplashLevel >= 3 ? 0.58f : 0.38f));
-                if (Rnd.F(0, 1) < sProb) SpawnSplash(f.X, f.Y, 0.80f, 0.92f, 1.0f, 3, 12f, addRipple: false, waterSplash: true);
-                Recycle(i);
+                if (dist < 30f && moveSpd > 35f)
+                {
+                    float sProb = SplashLevel == 0 ? 0f : (SplashLevel == 1 ? 0.22f : (SplashLevel >= 3 ? 0.58f : 0.38f));
+                    if (Rnd.F(0, 1) < sProb) SpawnSplash(f.X, f.Y, 0.80f, 0.92f, 1.0f, 3, 12f, addRipple: false, waterSplash: true);
+                    Recycle(i);
+                }
+                else
+                {
+                    f.ImpVx = Math.Clamp(f.ImpVx + (nx * 280f + vmx * 0.18f) * k * dt, -340f, 340f);
+                    f.ImpVy = Math.Clamp(f.ImpVy + ny * 110f * k * dt, -220f, 220f);
+                }
             }
             else
             {
-                float k = 1f - d2 / r2;
-                float inv = 1f / MathF.Max(6f, MathF.Sqrt(d2));
-                f.X += (mdx * 0.35f + dx * inv * 360f * dt) * k;
-                f.Y += (mdy * 0.25f + dy * inv * 240f * dt) * k;
+                if (dist < hoverR)
+                {
+                    float kh = 1f - dist / hoverR;
+                    float swirlSign = ((int)(f.Phase * 10f) & 1) == 0 ? 1f : -1f;
+                    f.ImpVx = Math.Clamp(f.ImpVx + (nx * 320f + tx * swirlSign * 175f) * kh * dt, -460f, 460f);
+                    f.ImpVy = Math.Clamp(f.ImpVy + (ny * 260f + ty * swirlSign * 175f) * kh * dt, -420f, 420f);
+                    f.Spin = Math.Clamp(f.Spin + swirlSign * kh * 4.5f * dt, -14f, 14f);
+                }
+                if (moveSpd > 20f)
+                {
+                    float k2 = k * k;
+                    float wakeGain = MathF.Min(1f, dt * 26f);
+                    float cross = nx * vmy - ny * vmx;
+                    f.ImpVx = Math.Clamp(f.ImpVx + (vmx * 0.90f * k + nx * 460f * k2) * wakeGain, -520f, 520f);
+                    f.ImpVy = Math.Clamp(f.ImpVy + (vmy * 0.72f * k + ny * 360f * k2 - 42f * k) * wakeGain, -460f, 460f);
+                    f.Spin = Math.Clamp(f.Spin + cross * 0.016f * k, -15f, 15f);
+                }
             }
         }
+
+        if (dist2 < 0.25f) return;
 
         // 2. Sweep accumulated snow, water puddles, and leaf piles on taskbar & visible window tops
         float gReach = MathF.Max(26f, Ground.MaxH + 12f);
@@ -2370,6 +2406,7 @@ sealed class SnowWorld
 
         // Combined wind gusts from CurrentWind (Wind / Storm / combined scenes)
         float wind = CurrentWind;
+        float airDrag = MathF.Exp(-2.5f * dt);
 
         Span<int> countsByKind = stackalloc int[16];
         for (int i = Flakes.Count - 1; i >= 0; i--)
@@ -2437,8 +2474,10 @@ sealed class SnowWorld
                     f.Vy += Cfg.Gravity * 0.40f * dt;
                     f.Vx *= MathF.Max(0, 1 - 2.6f * dt);
                 }
-                f.X += (f.Vx + (StrongWindActive ? wind * 0.25f : 0f)) * dt;
-                f.Y += f.Vy * dt;
+                f.X += (f.Vx + f.ImpVx * 0.45f + (StrongWindActive ? wind * 0.25f : 0f)) * dt;
+                f.Y += (f.Vy + f.ImpVy * 0.45f) * dt;
+                f.ImpVx *= airDrag;
+                f.ImpVy *= airDrag;
                 if (f.Spin >= 1.5f)
                     f.Alpha = MathF.Min(0.95f, MathF.Max(0.45f, f.Life * 1.4f));
                 else
@@ -2482,8 +2521,10 @@ sealed class SnowWorld
                 else f.Vy += Cfg.Gravity * gMul * dt;
                 f.Vx *= MathF.Max(0, 1 - 1.2f * dt);
                 float sway = f.SwayAmp > 0 ? MathF.Sin(t * f.SwayFreq + f.Phase) * f.SwayAmp * 0.5f : 0f;
-                f.X += (f.Vx + sway) * dt;
-                f.Y += f.Vy * dt;
+                f.X += (f.Vx + sway + f.ImpVx) * dt;
+                f.Y += (f.Vy + f.ImpVy) * dt;
+                f.ImpVx *= airDrag;
+                f.ImpVy *= airDrag;
                 f.Angle += f.Spin * dt;
             }
             else if (f.Kind == SceneKind.Fireflies)
@@ -2498,8 +2539,10 @@ sealed class SnowWorld
                     f.Vx = Math.Clamp(f.Vx + (mdx / dist) * pull, -42f, 42f);
                     f.Vy = Math.Clamp(f.Vy + (mdy / dist) * pull, -42f, 42f);
                 }
-                f.X += (f.Vx + wind * 0.12f + MathF.Sin(t * 1.4f + f.Phase) * 26f) * dt;
-                f.Y += (f.Vy + MathF.Cos(t * 1.1f + f.Phase) * 18f) * dt;
+                f.X += (f.Vx + wind * 0.12f + f.ImpVx + MathF.Sin(t * 1.4f + f.Phase) * 26f) * dt;
+                f.Y += (f.Vy + f.ImpVy + MathF.Cos(t * 1.1f + f.Phase) * 18f) * dt;
+                f.ImpVx *= airDrag;
+                f.ImpVy *= airDrag;
                 if (f.X < 10) f.Vx = MathF.Abs(f.Vx); else if (f.X > W - 10) f.Vx = -MathF.Abs(f.Vx);
                 if (f.Y < 20) f.Vy = MathF.Abs(f.Vy); else if (f.Y > H - 40) f.Vy = -MathF.Abs(f.Vy);
             }
@@ -2512,8 +2555,10 @@ sealed class SnowWorld
             else
             {
                 float sway = f.SwayAmp > 0 ? MathF.Sin(t * f.SwayFreq + f.Phase) * f.SwayAmp : 0;
-                f.X += (f.Vx + wind * f.WindFactor + sway) * dt;
-                f.Y += f.Vy * dt;
+                f.X += (f.Vx + wind * f.WindFactor + sway + f.ImpVx) * dt;
+                f.Y += (f.Vy + f.ImpVy) * dt;
+                f.ImpVx *= airDrag;
+                f.ImpVy *= airDrag;
                 f.Angle += f.Spin * dt;
                 if (f.Kind == SceneKind.Wind)
                 {
@@ -6681,7 +6726,7 @@ static unsafe class Program
     const uint NIM_ADD = 0, NIM_DELETE = 2, NIF_MESSAGE = 1, NIF_ICON = 2, NIF_TIP = 4;
     const uint MF_STRING = 0, MF_CHECKED = 8, MF_POPUP = 0x10, MF_SEPARATOR = 0x800;
     const uint TPM_RIGHTBUTTON = 0x2, TPM_RETURNCMD = 0x100;
-    const uint WM_ACTIVATE = 0x6, WM_PAINT = 0xF, WM_MOUSEMOVE = 0x200, WM_MOUSELEAVE = 0x2A3, WM_KEYDOWN = 0x100;
+    const uint WM_ACTIVATE = 0x6, WM_PAINT = 0xF, WM_ERASEBKGND = 0x14, WM_MOUSEMOVE = 0x200, WM_MOUSEWHEEL = 0x20A, WM_MOUSELEAVE = 0x2A3, WM_KEYDOWN = 0x100;
     const int VK_ESCAPE = 0x1B, SPI_GETWORKAREA = 0x30, SRCCOPY = 0x00CC0020;
     const uint SPI_SETDESKWALLPAPER = 0x0014, SPI_GETDESKWALLPAPER = 0x0073, SPIF_UPDATEINIFILE = 0x01, SPIF_SENDCHANGE = 0x02;
     const int DT_CENTER = 1, DT_VCENTER = 4, DT_SINGLELINE = 0x20, DT_LEFT = 0;
@@ -6772,6 +6817,7 @@ static unsafe class Program
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr hWnd, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT pt);
+    [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr hWnd, ref POINT lpPoint);
     [DllImport("user32.dll")] static extern IntPtr CreateIconIndirect(ref ICONINFO info);
     [DllImport("user32.dll")] static extern IntPtr LoadCursorW(IntPtr inst, IntPtr name);
     [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr hdc);
@@ -6824,7 +6870,9 @@ static unsafe class Program
     static string activeSlider = null;
     static bool popTracking;
     static readonly List<(float x, float y, float w, float h, string id, Action act)> popHits = new();
-    static readonly List<(string id, float x, float y, float w, float h, Action<float> onSlide)> popSliders = new();
+    static readonly List<(string id, float x, float y, float w, float h, float curT, Action<float> onSlide)> popSliders = new();
+    static readonly Dictionary<string, float> sliderVisPos = new();
+    static float popAnimDt = 1f / 60f;
     static readonly List<(RECT rc, string text, uint color, IntPtr font, uint fmt)> popTexts = new();
     static float scale = 1;                   // physical pixels per logical pixel (DPI / 96)
     static SnowWorld world;
@@ -7236,6 +7284,35 @@ static unsafe class Program
                     }
                     OnPopupMouseMove((short)(lParam.ToInt64() & 0xFFFF), (short)((lParam.ToInt64() >> 16) & 0xFFFF));
                     return IntPtr.Zero;
+                case WM_MOUSEWHEEL:
+                {
+                    float notches = (short)((wParam.ToInt64() >> 16) & 0xFFFF) / 120f;
+                    if (notches != 0f)
+                    {
+                        GetCursorPos(out POINT pt);
+                        ScreenToClient(popup, ref pt);
+                        float lx = pt.X / scale, ly = pt.Y / scale;
+                        bool slid = false;
+                        for (int i = popSliders.Count - 1; i >= 0; i--)
+                        {
+                            var sl = popSliders[i];
+                            if (ly >= sl.y - 6f && ly <= sl.y + sl.h + 6f)
+                            {
+                                sl.onSlide(Math.Clamp(sl.curT + notches * 0.04f, 0f, 1f));
+                                FlushSettings();
+                                InvalidateRect(popup, IntPtr.Zero, false);
+                                slid = true;
+                                break;
+                            }
+                        }
+                        if (!slid && ly <= 44f)
+                        {
+                            activeTab = (activeTab + (notches < 0 ? 1 : 4)) % 5;
+                            InvalidateRect(popup, IntPtr.Zero, false);
+                        }
+                    }
+                    return IntPtr.Zero;
+                }
                 case WM_MOUSELEAVE:
                     popTracking = false;
                     if (activeSlider == null && hoverId != "") { hoverId = ""; InvalidateRect(popup, IntPtr.Zero, false); }
@@ -7255,6 +7332,8 @@ static unsafe class Program
                         InvalidateRect(popup, IntPtr.Zero, false);
                     }
                     return IntPtr.Zero;
+                case WM_ERASEBKGND:
+                    return (IntPtr)1;
                 case WM_PAINT:
                     PaintPopup();
                     return IntPtr.Zero;
@@ -7357,6 +7436,12 @@ static unsafe class Program
         CozySound.Sync(soundOn && !paused && !fsPaused, world.WallpaperScene);
         SetCatching(world.WantsMouse(mouseX, mouseY));
         Render.World((uint*)bits, bw, bh, world, scale);
+
+        if (popup != IntPtr.Zero && IsWindowVisible(popup))
+        {
+            popAnimDt = dt;
+            InvalidateRect(popup, IntPtr.Zero, false);
+        }
 
         var dst = new POINT { X = vx0, Y = vy0 };
         var src = new POINT();
@@ -8000,6 +8085,15 @@ static unsafe class Program
     static void DrawSlider(uint* b, float x, float y, float w, float h, string id, string label, string valueLabel, float t01, Action<float> onSlide)
     {
         t01 = Math.Clamp(t01, 0f, 1f);
+        float visT = t01;
+        if (activeSlider != id && sliderVisPos.TryGetValue(id, out float prevT))
+        {
+            float alpha = MathF.Min(1f, 1f - MathF.Exp(-22f * MathF.Max(0.004f, popAnimDt)));
+            visT = prevT + (t01 - prevT) * alpha;
+            if (MathF.Abs(visT - t01) < 0.001f) visT = t01;
+        }
+        sliderVisPos[id] = visT;
+
         bool hot = activeSlider == id || hoverId == id;
         float bgX = (x + w * 0.5f) * scale, bgY = (y + h * 0.5f) * scale;
         Render.RoundRect(b, popW, popH, bgX, bgY, w * 0.5f * scale, h * 0.5f * scale, 8 * scale, 0, bgX, bgY, 0.14f, 0.14f, 0.20f);
@@ -8009,7 +8103,7 @@ static unsafe class Program
         float trPxX = trX * scale, trPxW = trW * scale, trPxY = trCy * scale;
         Render.RoundRect(b, popW, popH, trPxX + trPxW * 0.5f, trPxY, trPxW * 0.5f, 2.5f * scale, 2.5f * scale, 0, trPxX, trPxY, 0.24f, 0.25f, 0.34f);
 
-        float fillW = trPxW * t01;
+        float fillW = trPxW * visT;
         if (fillW > 1f)
             Render.RoundRect(b, popW, popH, trPxX + fillW * 0.5f, trPxY, fillW * 0.5f, 2.6f * scale, 2.6f * scale, 0, trPxX, trPxY, 0.48f, 0.42f, 0.96f);
 
@@ -8017,7 +8111,7 @@ static unsafe class Program
         if (hot) Render.Glow(b, popW, popH, kx, trPxY, 9.5f * scale, 0.55f, 0.54f, 0.72f, 1.0f);
         Render.Circle(b, popW, popH, kx, trPxY, (hot ? 5.6f : 4.7f) * scale, 0.98f, 0.98f, 1.0f);
         AddText(x + w - 48f, y, 42f, h, valueLabel, hot ? GdiColor(255, 255, 255) : GdiColor(178, 198, 255), fontSmall, 2u | DT_VCENTER | DT_SINGLELINE);
-        popSliders.Add((id, trX, y, trW, h, onSlide));
+        popSliders.Add((id, trX, y, trW, h, t01, onSlide));
     }
 
     static void DrawSceneIcon(uint* b, SceneKind kind, float cx, float cy, bool active)
@@ -8321,7 +8415,7 @@ static unsafe class Program
             DrawSlider(b, 12f, 286f, PopLogicalW - 24f, 24f, "sl_layer", "Custom Depth", $"{world.CustomLayerScale:0.00}x",
                        (world.CustomLayerScale - 0.30f) / 2.90f, t01 =>
             {
-                float val = MathF.Round((0.30f + t01 * 2.90f) * 20f) / 20f;
+                float val = MathF.Round((0.30f + t01 * 2.90f) * 100f) / 100f;
                 world.SetCustomLayerScale(val);
                 settings["layerScale"] = world.CustomLayerScale.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
                 settings["layerWidth"] = world.LayerLevel.ToString();
@@ -8556,7 +8650,7 @@ static unsafe class Program
             DrawSlider(b, 12f, 92f, PopLogicalW - 24f, 22f, "sl_amt", "Density Slider", $"{Cfg.TargetFlakes}",
                        (Cfg.TargetFlakes - 120f) / 1080f, t01 =>
             {
-                int v = (int)MathF.Round((120f + t01 * 1080f) / 10f) * 10;
+                int v = (int)MathF.Round(120f + t01 * 1080f);
                 Cfg.TargetFlakes = Math.Clamp(v, 120, 1200);
                 settings["amount"] = Cfg.TargetFlakes.ToString();
             });
