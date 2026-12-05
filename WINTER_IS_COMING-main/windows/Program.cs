@@ -895,7 +895,7 @@ sealed class SnowWorld
         float densityMul = Math.Clamp(Cfg.TargetFlakes / 460f, 0.28f, 2.60f);
         int baseMid = eff switch
         {
-            SceneKind.Snow      => 520,
+            SceneKind.Snow      => 960,
             SceneKind.Rain      => 560,
             SceneKind.Storm     => 760,
             SceneKind.Wind      => 380,
@@ -1230,11 +1230,14 @@ sealed class SnowWorld
                 f.SwayFreq = Rnd.F(1.5f, 3.6f);
                 f.R = 0.85f; f.G = 1.0f; f.B = 0.32f;
                 break;
-            default: // Snow (blizzard surge with Storm/Wind, golden glints with Sun!)
-                f.Size = Rnd.F(L.SizeMin, L.SizeMax) * (hasStorm ? 1.12f : 1.0f);
+            default: // Snow (rich snowfall scaled cleanly across Low, Mid, and High, with blizzard surge on Storm/Wind)
+                int sTier = IntensityTier;
+                float sTierSpd = sTier == 2 ? 1.16f : (sTier == 0 ? 0.96f : 1.06f);
+                float sTierSz  = sTier == 2 ? 1.08f : (sTier == 0 ? 1.00f : 1.04f);
+                f.Size = Rnd.F(L.SizeMin, L.SizeMax) * sTierSz * (hasStorm ? 1.12f : 1.0f);
                 f.Vx = (hasWind ? Rnd.F(125f, 240f) : 0f) + (hasStorm ? Rnd.F(75f, 165f) : 0f);
-                f.Vy = Rnd.F(L.SpeedMin, L.SpeedMax) * Cfg.FallSpeed * (hasStorm ? 1.68f : 1.0f) * (hasWind ? 1.24f : 1.0f) * (hasRain ? 1.15f : 1.0f);
-                f.Alpha = MathF.Min(1.0f, Rnd.F(L.AlphaMin, L.AlphaMax) + (hasSun || hasStorm ? 0.10f : 0f));
+                f.Vy = Rnd.F(L.SpeedMin, L.SpeedMax) * Cfg.FallSpeed * sTierSpd * (hasStorm ? 1.68f : 1.0f) * (hasWind ? 1.24f : 1.0f) * (hasRain ? 1.15f : 1.0f);
+                f.Alpha = MathF.Min(1.0f, Rnd.F(L.AlphaMin, L.AlphaMax) + 0.08f + (hasSun || hasStorm || sTier == 2 ? 0.08f : 0f));
                 if (hasSun && Rnd.F(0, 1) < 0.28f) { f.R = 1.0f; f.G = 0.96f; f.B = 0.84f; }
                 break;
         }
