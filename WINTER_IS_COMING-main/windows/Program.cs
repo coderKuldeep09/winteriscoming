@@ -633,11 +633,24 @@ sealed class SnowWorld
     public float SleighX = -120f, NextSleighAt = 18f;
     public float CometTimer = 14f, CometX, CometY, CometVx, CometVy, CometLife;
     SceneKind lastBuddyScene = (SceneKind)(-1);
-    bool lastBuddyAuto;
-    int lastBuddyCount = -1, lastManualMask = -1;
+    bool lastBuddyAuto, lastBuddyMix;
+    int lastBuddyCount = -1, lastManualMask = -1, lastBuddyMixMask = -1;
     Companion dragBuddy;
     bool draggingToyBall;
     float buddyDragOx, buddyDragOy, buddyDragVx, buddyDragVy;
+    public bool MixMode;
+    public int MixMask;              // bitmask of active SceneKind bits (1 << (int)kind) when MixMode is ON
+    public SceneKind PrimaryMixScene = SceneKind.Snow;
+    public static readonly SceneKind[] MixableScenes =
+    {
+        SceneKind.Snow, SceneKind.Rain, SceneKind.Storm, SceneKind.Wind,
+        SceneKind.Sun, SceneKind.Stars, SceneKind.Leaves, SceneKind.Blossoms,
+        SceneKind.Bubbles, SceneKind.Fireflies, SceneKind.Fireworks, SceneKind.Aurora, SceneKind.Confetti,
+    };
+    public const int AllMixBits = (1 << 1) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 8) | (1 << 9) | (1 << 10) | (1 << 11) | (1 << 12) | (1 << 13) | (1 << 14);
+    int lastMixMask = -1;
+    bool lastMixMode;
+
     public bool LightsOn;
     public SceneKind Scene = SceneKind.Snow;
     public WindowLook WinLook = WindowLook.None;
@@ -649,10 +662,10 @@ sealed class SnowWorld
     public int SplashLevel = 2;      // 0=Off, 1=Low, 2=Normal, 3=High
     static readonly (int wBursts, int wDrops, float wProb, int sMax, float sProb, int lMax)[] SplashPresets =
     {
-        (0, 0,  0.00f, 0, 0.00f, 0),  // 0: Off
-        (2, 2,  0.42f, 1, 0.35f, 1),  // 1: Low
-        (4, 6,  0.85f, 3, 0.72f, 3),  // 2: Normal
-        (9, 13, 1.00f, 6, 1.00f, 5),  // 3: High
+        (0, 0, 0.00f, 0, 0.00f, 0),  // 0: Off
+        (1, 1, 0.22f, 1, 0.20f, 1),  // 1: Low (gentle subtle splash)
+        (2, 2, 0.38f, 1, 0.35f, 1),  // 2: Normal (soft balanced splash)
+        (3, 3, 0.58f, 2, 0.50f, 2),  // 3: High (slightly above previous Low)
     };
     public float LayerScale => LayerLevel switch { 0 => 0.55f, 2 => 1.75f, 3 => 2.6f, _ => 1.0f };
     public bool DimmerOn = false;
@@ -729,10 +742,44 @@ sealed class SnowWorld
         Flakes.RemoveAt(Flakes.Count - 1);
     }
 
+    public static bool IsMixable(SceneKind k) => k != SceneKind.Off && k != SceneKind.Auto;
+
+    public bool HasWeather(SceneKind k) => IsMixable(k) && (MixMode ? ((MixMask & (1 << (int)k)) != 0) : EffectiveScene == k);
+
+    public int MixCount
+    {
+        get
+        {
+            if (!MixMode) return EffectiveScene == SceneKind.Off ? 0 : 1;
+            int n = 0;
+            foreach (var k in MixableScenes) if ((MixMask & (1 << (int)k)) != 0) n++;
+            return n;
+        }
+    }
+
+    public string MixSummary
+    {
+        get
+        {
+            if (!MixMode) return EffectiveScene == SceneKind.Off ? "Off" : EffectiveScene.ToString();
+            var parts = new List<string>();
+            foreach (var k in MixableScenes) if ((MixMask & (1 << (int)k)) != 0) parts.Add(k.ToString());
+            if (parts.Count == 0) return "Mix: Pick 2+ weathers";
+            if (parts.Count <= 3) return $"Mix ({parts.Count}): " + string.Join(" + ", parts);
+            return $"Mix ({parts.Count}): {parts[0]} + {parts[1]} +{parts.Count - 2}";
+        }
+    }
+
     public SceneKind EffectiveScene
     {
         get
         {
+            if (MixMode)
+            {
+                if (IsMixable(PrimaryMixScene) && (MixMask & (1 << (int)PrimaryMixScene)) != 0) return PrimaryMixScene;
+                foreach (var k in MixableScenes) if ((MixMask & (1 << (int)k)) != 0) return k;
+                return SceneKind.Off;
+            }
             if (Scene != SceneKind.Auto) return Scene;
             int idx = (int)(t / 22f) % 7;
             return idx switch
@@ -773,12 +820,148 @@ sealed class SnowWorld
         };
     }
 
-    int ParticleCap => Cfg.MaxClumps + Math.Max(Cfg.TargetFlakes, SceneTarget(EffectiveScene)) + 800;
+    // Dynamic cross-weather synergy multipliers when combining multiple scenes!
+    int EffectiveTargetFor(SceneKind sc, int activeCount)
+    {
+        int baseT = SceneTarget(sc);
+        float boost = 1.0f;
+        bool hasWind = HasWeather(SceneKind.Wind);
+        bool hasStorm = HasWeather(SceneKind.Storm);
+        bool hasRain = HasWeather(SceneKind.Rain);
+        bool hasSnow = HasWeather(SceneKind.Snow);
+        bool hasSun = HasWeather(SceneKind.Sun);
+
+        if (MixMode && activeCount > 1)
+        {
+            if (sc == SceneKind.Snow)
+            {
+                if (hasStorm) boost *= 1.58f;   // Snow + Storm => dense howling blizzard!
+                if (hasWind)  boost *= 1.36f;   // Snow + Wind  => intense swirling whiteout
+                if (hasRain)  boost *= 1.24f;   // Snow + Rain  => heavy sleet flurry
+            }
+            else if (sc == SceneKind.Rain)
+            {
+                if (hasWind)  boost *= 1.35f;   // Rain + Wind  => driving gale rain
+                if (hasStorm) boost *= 1.18f;
+            }
+            else if (sc == SceneKind.Storm)
+            {
+                if (hasWind)  boost *= 1.30f;   // Wind + Storm => cyclone downpour
+                if (hasSnow)  boost *= 1.05f;
+            }
+            else if (sc is SceneKind.Leaves or SceneKind.Blossoms or SceneKind.Confetti)
+            {
+                if (hasWind)  boost *= 1.45f;   // Whirlwind leaves / blossom storm / confetti gale
+                if (hasStorm) boost *= 1.32f;
+                if (sc == SceneKind.Confetti && HasWeather(SceneKind.Fireworks)) boost *= 1.30f;
+            }
+            else if (sc == SceneKind.Bubbles)
+            {
+                if (hasWind || hasSun) boost *= 1.25f;
+            }
+            else if (sc == SceneKind.Fireworks)
+            {
+                if (HasWeather(SceneKind.Confetti)) boost *= 1.22f;
+            }
+            else if (sc == SceneKind.Fireflies && (HasWeather(SceneKind.Stars) || HasWeather(SceneKind.Aurora) || HasWeather(SceneKind.Leaves) || HasWeather(SceneKind.Blossoms)))
+            {
+                boost *= 1.25f;
+            }
+            else if (sc == SceneKind.Sun && (hasRain || hasSnow || HasWeather(SceneKind.Bubbles)))
+            {
+                boost *= 1.20f;
+            }
+
+            if (activeCount >= 3)
+            {
+                float crowd = Math.Clamp(2.35f / activeCount, 0.38f, 1.0f);
+                // Keep boosted blizzard / storm combos prominent while preventing extreme CPU saturation at 5+ scenes
+                if (sc == SceneKind.Snow && (hasStorm || hasWind)) crowd = MathF.Max(crowd, 0.70f);
+                boost *= crowd;
+            }
+        }
+        int res = Math.Max(sc == SceneKind.Fireworks ? 8 : 16, (int)(baseT * boost));
+        return res;
+    }
+
+    int ParticleCap => Cfg.MaxClumps + Math.Max(Cfg.TargetFlakes, MixMode ? 1900 : SceneTarget(EffectiveScene)) + 850;
+
+    public void ToggleMixMode()
+    {
+        MixMode = !MixMode;
+        if (MixMode)
+        {
+            if ((MixMask & AllMixBits) == 0)
+            {
+                var cur = IsMixable(EffectiveScene) ? EffectiveScene : SceneKind.Snow;
+                MixMask = 1 << (int)cur;
+                PrimaryMixScene = cur;
+            }
+            else
+            {
+                if (!IsMixable(PrimaryMixScene) || (MixMask & (1 << (int)PrimaryMixScene)) == 0)
+                {
+                    foreach (var k in MixableScenes) if ((MixMask & (1 << (int)k)) != 0) { PrimaryMixScene = k; break; }
+                }
+            }
+            Scene = PrimaryMixScene;
+        }
+        else
+        {
+            var cur = EffectiveScene;
+            Scene = cur != SceneKind.Off ? cur : SceneKind.Snow;
+            for (int i = Flakes.Count - 1; i >= 0; i--)
+                if (!Flakes[i].Clump && !Flakes[i].IsTrail && !Flakes[i].IsSplash && Flakes[i].Kind != Scene) Recycle(i);
+        }
+        lastEffScene = (SceneKind)(-1);
+        lastMixMask = -1;
+    }
+
+    public void ToggleMixWeather(SceneKind s)
+    {
+        if (!IsMixable(s))
+        {
+            MixMode = false;
+            SetScene(s);
+            return;
+        }
+        int bit = 1 << (int)s;
+        bool wasOn = (MixMask & bit) != 0;
+        if (wasOn) MixMask &= ~bit;
+        else
+        {
+            MixMask |= bit;
+            PrimaryMixScene = s;
+            Scene = s;
+            if (s == SceneKind.Storm) nextFlashAt = MathF.Min(nextFlashAt, t + 1.5f);
+        }
+
+        if ((MixMask & AllMixBits) == 0)
+        {
+            // Toggling off the last remaining weather sets MixMask to 0 cleanly
+            PrimaryMixScene = SceneKind.Off;
+            StormFlash = 0;
+            inStormBurst = false;
+        }
+        else if (wasOn && PrimaryMixScene == s)
+        {
+            foreach (var k in MixableScenes) if ((MixMask & (1 << (int)k)) != 0) { PrimaryMixScene = k; Scene = k; break; }
+        }
+
+        for (int i = Flakes.Count - 1; i >= 0; i--)
+            if (!Flakes[i].Clump && !Flakes[i].IsTrail && !Flakes[i].IsSplash && !HasWeather(Flakes[i].Kind)) Recycle(i);
+        if (!HasWeather(SceneKind.Storm)) { StormFlash = 0; inStormBurst = false; }
+        lastEffScene = (SceneKind)(-1);
+        lastMixMask = -1;
+    }
 
     public void SetScene(SceneKind s)
     {
-        if (Scene == s) return;
+        if (MixMode && s != SceneKind.Off && s != SceneKind.Auto) { ToggleMixWeather(s); return; }
+        if (s is SceneKind.Off or SceneKind.Auto) MixMode = false;
+        if (Scene == s && !MixMode) return;
         Scene = s;
+        if (IsMixable(s)) PrimaryMixScene = s;
         StormFlash = 0;
         inStormBurst = false;
         stormBurstUntil = 0;
@@ -787,12 +970,17 @@ sealed class SnowWorld
         for (int i = Flakes.Count - 1; i >= 0; i--)
             if (s == SceneKind.Off || (!Flakes[i].Clump && !Flakes[i].IsTrail)) Recycle(i);
         lastEffScene = (SceneKind)(-1);
+        lastMixMask = -1;
     }
 
-    void SpawnFlake(float? y = null)
+    void SpawnFlake(float? y = null, SceneKind? explicitKind = null)
     {
-        var eff = EffectiveScene;
-        if (eff == SceneKind.Off) return;
+        var eff = explicitKind ?? EffectiveScene;
+        if (eff == SceneKind.Off || eff == SceneKind.Auto) return;
+        bool hasWind = HasWeather(SceneKind.Wind);
+        bool hasStorm = HasWeather(SceneKind.Storm);
+        bool hasRain = HasWeather(SceneKind.Rain);
+        bool hasSun = HasWeather(SceneKind.Sun);
         var f = Obtain();
         float r = Rnd.F(0, 1);
         int li = r < 0.40f ? 0 : (r < 0.68f ? 1 : 2);   // 40% far, 28% middle, 32% near
@@ -808,36 +996,37 @@ sealed class SnowWorld
         f.Kind = eff;
         f.InFront = Cfg.FlakesInFront && li == 0 && Rnd.F(0, 1) < Cfg.InFrontFraction;
         f.IgnoreId = -1;
-        f.SwayAmp = Rnd.F(L.SwayMin, L.SwayMax);
-        f.SwayFreq = Rnd.F(0.6f, 1.6f);
+        f.SwayAmp = Rnd.F(L.SwayMin, L.SwayMax) * (hasWind ? 1.75f : (hasStorm ? 1.35f : 1.0f));
+        f.SwayFreq = Rnd.F(0.6f, 1.6f) * (hasWind ? 1.4f : 1.0f);
         f.Phase = Rnd.F(0, 6.28f);
-        f.WindFactor = L.Wind;
+        f.WindFactor = L.Wind * (hasWind || hasStorm ? 1.55f : 1.0f);
         f.Angle = Rnd.F(0, 6.28f);
-        f.Spin = Rnd.F(-2.4f, 2.4f);
+        f.Spin = Rnd.F(-2.4f, 2.4f) * (hasWind ? 2.2f : (hasStorm ? 1.6f : 1.0f));
         f.R = 1; f.G = 1; f.B = 1;
-        f.X = Rnd.F(-40, W + 40);
+        f.X = (hasWind || hasStorm) ? Rnd.F(-160, W + 40) : Rnd.F(-40, W + 40);
         f.Y = y ?? -Rnd.F(2, 30);
 
         switch (eff)
         {
             case SceneKind.Rain:
             case SceneKind.Storm:
-                bool storm = eff == SceneKind.Storm;
+                bool storm = eff == SceneKind.Storm || hasStorm;
                 f.InFront = false;
-                f.X = storm ? Rnd.F(-180, W + 40) : Rnd.F(-70, W + 40);
+                f.X = (storm || hasWind) ? Rnd.F(-220, W + 40) : Rnd.F(-70, W + 40);
                 f.Y = y ?? -Rnd.F(2, storm ? 140f : 100f);
                 f.Size = Rnd.F(storm ? 11f : 9f, storm ? 23f : 18f);
-                f.Vx = Rnd.F(storm ? 95f : 22f, storm ? 245f : 82f);
-                f.Vy = Rnd.F(storm ? 480f : 380f, storm ? 900f : 720f);
-                f.Alpha = Rnd.F(0.36f, storm ? 0.80f : 0.68f);
-                f.R = 0.72f; f.G = 0.88f; f.B = 1.0f;
+                f.Vx = Rnd.F(storm ? 95f : 22f, storm ? 245f : 82f) + (hasWind ? Rnd.F(120f, 230f) : 0f);
+                f.Vy = Rnd.F(storm ? 480f : 380f, storm ? 900f : 720f) * (hasWind ? 1.22f : 1.0f);
+                f.Alpha = Rnd.F(0.36f, storm ? 0.80f : 0.68f) + (hasSun ? 0.08f : 0f);
+                if (hasSun) { f.R = 0.88f; f.G = 0.94f; f.B = 1.0f; } // Sunshower golden-blue glint
+                else { f.R = 0.72f; f.G = 0.88f; f.B = 1.0f; }
                 f.SwayAmp = 0;
                 break;
             case SceneKind.Wind:
                 f.X = y.HasValue ? Rnd.F(0, W) : -Rnd.F(10, 60);
                 f.Y = Rnd.F(10, H * 0.92f);
                 f.Size = Rnd.F(16f, 40f);
-                f.Vx = Rnd.F(340f, 580f);
+                f.Vx = Rnd.F(340f, 580f) * (hasStorm ? 1.28f : 1.0f);
                 f.Vy = Rnd.F(14f, 70f);
                 f.Alpha = Rnd.F(0.24f, 0.58f);
                 f.R = 0.86f; f.G = 0.94f; f.B = 1.0f;
@@ -846,7 +1035,7 @@ sealed class SnowWorld
             case SceneKind.Sun:
                 f.Y = y ?? Rnd.F(0, H * 0.9f);
                 f.Size = Rnd.F(2.4f, 5.2f);
-                f.Vx = Rnd.F(-14f, 14f);
+                f.Vx = Rnd.F(-14f, 14f) + (hasWind ? Rnd.F(40f, 95f) : 0f);
                 f.Vy = Rnd.F(10f, 26f);
                 f.Alpha = Rnd.F(0.34f, 0.82f);
                 f.R = 1.0f; f.G = Rnd.F(0.84f, 0.96f); f.B = Rnd.F(0.40f, 0.70f);
@@ -877,16 +1066,17 @@ sealed class SnowWorld
             case SceneKind.Fireworks:
             {
                 InitRocket(f, Rnd.F(W * 0.08f, W * 0.92f), (Ground?.TopY ?? H) - 4f);
+                if (hasWind || hasStorm) f.Vx += (hasWind ? 70f : 38f);
                 break;
             }
             case SceneKind.Confetti:
             {
                 f.InFront = false;
                 f.Size = Rnd.F(3.8f, 6.2f);
-                f.Vx = Rnd.F(-28f, 28f);
-                f.Vy = Rnd.F(42f, 92f);
+                f.Vx = Rnd.F(-28f, 28f) + (hasWind ? Rnd.F(90f, 200f) : 0f) + (hasStorm ? Rnd.F(45f, 110f) : 0f);
+                f.Vy = Rnd.F(42f, 92f) * (hasStorm ? 1.38f : (hasWind ? 1.18f : 1.0f));
                 f.Alpha = 0.94f;
-                f.Spin = Rnd.F(-6f, 6f);
+                f.Spin = Rnd.F(-6f, 6f) * (hasWind ? 1.8f : 1.0f);
                 int cc = (int)Rnd.F(0, 6);
                 (f.R, f.G, f.B) = cc switch
                 {
@@ -901,8 +1091,8 @@ sealed class SnowWorld
             }
             case SceneKind.Leaves:
                 f.Size = Rnd.F(4.5f, 7.8f);
-                f.Vx = Rnd.F(10f, 35f);
-                f.Vy = Rnd.F(35f, 72f);
+                f.Vx = Rnd.F(10f, 35f) + (hasWind ? Rnd.F(110f, 240f) : 0f) + (hasStorm ? Rnd.F(55f, 130f) : 0f);
+                f.Vy = Rnd.F(35f, 72f) * (hasStorm ? 1.35f : (hasWind ? 1.15f : 1.0f));
                 f.Alpha = Rnd.F(0.75f, 0.96f);
                 int lc = (int)Rnd.F(0, 4);
                 (f.R, f.G, f.B) = lc switch
@@ -915,17 +1105,17 @@ sealed class SnowWorld
                 break;
             case SceneKind.Blossoms:
                 f.Size = Rnd.F(3.6f, 6.2f);
-                f.Vx = Rnd.F(14f, 40f);
-                f.Vy = Rnd.F(24f, 52f);
+                f.Vx = Rnd.F(14f, 40f) + (hasWind ? Rnd.F(105f, 220f) : 0f) + (hasStorm ? Rnd.F(50f, 120f) : 0f);
+                f.Vy = Rnd.F(24f, 52f) * (hasStorm ? 1.40f : (hasWind ? 1.18f : 1.0f));
                 f.Alpha = Rnd.F(0.70f, 0.95f);
                 f.R = 1.0f; f.G = Rnd.F(0.68f, 0.84f); f.B = Rnd.F(0.80f, 0.92f);
                 break;
             case SceneKind.Bubbles:
                 f.Y = y ?? H + Rnd.F(8, 40);
                 f.Size = Rnd.F(8.5f, 17.5f);
-                f.Vx = Rnd.F(-16f, 16f);
-                f.Vy = -Rnd.F(36f, 76f);
-                f.Alpha = Rnd.F(0.62f, 0.88f);
+                f.Vx = Rnd.F(-16f, 16f) + (hasWind ? Rnd.F(75f, 165f) : 0f) + (hasStorm ? Rnd.F(35f, 85f) : 0f);
+                f.Vy = -Rnd.F(36f, 76f) * (hasWind ? 1.18f : 1.0f);
+                f.Alpha = MathF.Min(0.96f, Rnd.F(0.62f, 0.88f) + (hasSun ? 0.08f : 0f));
                 f.InFront = false;
                 int bc = (int)Rnd.F(0, 5);
                 (f.R, f.G, f.B) = bc switch
@@ -940,18 +1130,19 @@ sealed class SnowWorld
             case SceneKind.Fireflies:
                 f.Y = y ?? Rnd.F(30, H - 50);
                 f.Size = Rnd.F(2.8f, 4.6f);
-                f.Vx = Rnd.F(-24f, 24f);
+                f.Vx = Rnd.F(-24f, 24f) + (hasWind ? Rnd.F(25f, 65f) : 0f);
                 f.Vy = Rnd.F(-16f, 16f);
                 f.Alpha = Rnd.F(0.55f, 0.95f);
                 f.InFront = false;
                 f.SwayFreq = Rnd.F(1.5f, 3.6f);
                 f.R = 0.85f; f.G = 1.0f; f.B = 0.32f;
                 break;
-            default: // Snow
-                f.Size = Rnd.F(L.SizeMin, L.SizeMax);
-                f.Vx = 0;
-                f.Vy = Rnd.F(L.SpeedMin, L.SpeedMax) * Cfg.FallSpeed;
-                f.Alpha = Rnd.F(L.AlphaMin, L.AlphaMax);
+            default: // Snow (blizzard surge with Storm/Wind, golden glints with Sun!)
+                f.Size = Rnd.F(L.SizeMin, L.SizeMax) * (hasStorm ? 1.12f : 1.0f);
+                f.Vx = (hasWind ? Rnd.F(125f, 240f) : 0f) + (hasStorm ? Rnd.F(75f, 165f) : 0f);
+                f.Vy = Rnd.F(L.SpeedMin, L.SpeedMax) * Cfg.FallSpeed * (hasStorm ? 1.68f : 1.0f) * (hasWind ? 1.24f : 1.0f) * (hasRain ? 1.15f : 1.0f);
+                f.Alpha = MathF.Min(1.0f, Rnd.F(L.AlphaMin, L.AlphaMax) + (hasSun || hasStorm ? 0.10f : 0f));
+                if (hasSun && Rnd.F(0, 1) < 0.28f) { f.R = 1.0f; f.G = 0.96f; f.B = 0.84f; }
                 break;
         }
     }
@@ -982,13 +1173,14 @@ sealed class SnowWorld
     {
         int lvl = Math.Clamp(SplashLevel, 0, 3);
         if (lvl == 0) return;
-        float cntMul = lvl == 1 ? 0.50f : (lvl == 3 ? 2.00f : 1.0f);
-        float spdMul = lvl == 1 ? 0.68f : (lvl == 3 ? 1.44f : 1.0f);
-        float szMul  = lvl == 1 ? 0.76f : (lvl == 3 ? 1.28f : 1.0f);
-        float ripMul = lvl == 1 ? 0.68f : (lvl == 3 ? 1.55f : 1.0f);
+        // High (3) is right slightly above the old Low (0.50x/0.68x/0.76x), with Low and Normal scaled down smoothly below it
+        float cntMul = lvl == 1 ? 0.28f : (lvl == 3 ? 0.64f : 0.44f);
+        float spdMul = lvl == 1 ? 0.48f : (lvl == 3 ? 0.78f : 0.62f);
+        float szMul  = lvl == 1 ? 0.62f : (lvl == 3 ? 0.85f : 0.73f);
+        float ripMul = lvl == 1 ? 0.48f : (lvl == 3 ? 0.80f : 0.64f);
 
         if (addRipple && Ripples.Count < 240)
-            Ripples.Add(new SplashRipple { X = x, Y = y, Age = 0, MaxAge = (waterSplash ? 0.40f : 0.28f) * (lvl == 3 ? 1.25f : 1f), MaxR = maxRippleR * ripMul, R = r, G = g, B = b });
+            Ripples.Add(new SplashRipple { X = x, Y = y, Age = 0, MaxAge = waterSplash ? 0.36f : 0.26f, MaxR = maxRippleR * ripMul, R = r, G = g, B = b });
         if (Flakes.Count >= ParticleCap) return;
         int scaledDrops = Math.Max(1, (int)MathF.Round(drops * cntMul));
         for (int k = 0; k < scaledDrops; k++)
@@ -1005,14 +1197,14 @@ sealed class SnowWorld
             f.Layer = 2;
             f.Kind = waterSplash ? SceneKind.Rain : SceneKind.Snow;
             f.Spin = waterSplash ? 1.0f : 0f;
-            f.Size = (waterSplash ? Rnd.F(1.8f, 3.1f) : Rnd.F(1.4f, 2.5f)) * szMul;
-            f.Alpha = waterSplash ? 0.96f : 0.88f;
+            f.Size = (waterSplash ? Rnd.F(1.7f, 2.9f) : Rnd.F(1.3f, 2.3f)) * szMul;
+            f.Alpha = waterSplash ? 0.94f : 0.86f;
             f.R = r; f.G = g; f.B = b;
-            f.X = x + Rnd.F(-3f, 3f);
+            f.X = x + Rnd.F(-2.5f, 2.5f);
             f.Y = y - 1.5f;
-            f.Vx = (waterSplash ? Rnd.F(-95f, 95f) : Rnd.F(-65f, 65f)) * spdMul;
-            f.Vy = -(waterSplash ? Rnd.F(72f, 165f) : Rnd.F(42f, 115f)) * spdMul;
-            f.Life = (waterSplash ? Rnd.F(0.38f, 0.76f) : Rnd.F(0.22f, 0.40f)) * (lvl == 3 ? 1.25f : (lvl == 1 ? 0.85f : 1f));
+            f.Vx = (waterSplash ? Rnd.F(-85f, 85f) : Rnd.F(-60f, 60f)) * spdMul;
+            f.Vy = -(waterSplash ? Rnd.F(65f, 145f) : Rnd.F(40f, 105f)) * spdMul;
+            f.Life = (waterSplash ? Rnd.F(0.30f, 0.56f) : Rnd.F(0.20f, 0.36f)) * (lvl == 1 ? 0.80f : (lvl == 3 ? 1.05f : 0.92f));
             f.MaxLife = f.Life;
         }
     }
@@ -1047,14 +1239,14 @@ sealed class SnowWorld
     {
         int lvl = Math.Clamp(SplashLevel, 0, 3);
         if (lvl == 0) return;
-        float spdMul = lvl == 1 ? 0.70f : (lvl == 3 ? 1.45f : 1.0f);
-        float szMul  = lvl == 1 ? 0.78f : (lvl == 3 ? 1.28f : 1.0f);
-        float ripR   = lvl == 1 ? 10f   : (lvl == 3 ? 28f   : 18f);
+        float spdMul = lvl == 1 ? 0.50f : (lvl == 3 ? 0.82f : 0.66f);
+        float szMul  = lvl == 1 ? 0.64f : (lvl == 3 ? 0.88f : 0.76f);
+        float ripR   = lvl == 1 ? 7.5f  : (lvl == 3 ? 14f   : 10.5f);
 
         if (addRipple && Ripples.Count < 240)
-            Ripples.Add(new SplashRipple { X = x, Y = y, Age = 0, MaxAge = lvl == 3 ? 0.50f : 0.40f, MaxR = ripR, R = 0.76f, G = 0.94f, B = 1.0f });
+            Ripples.Add(new SplashRipple { X = x, Y = y, Age = 0, MaxAge = 0.36f, MaxR = ripR, R = 0.76f, G = 0.94f, B = 1.0f });
         if (Flakes.Count >= ParticleCap) return;
-        int total = drops + (lvl == 3 ? 3 : (lvl == 1 ? 0 : 1));
+        int total = Math.Max(1, drops + (lvl == 3 ? 1 : 0));
         for (int k = 0; k < total; k++)
         {
             var f = Obtain();
@@ -1069,16 +1261,16 @@ sealed class SnowWorld
             f.Layer = 2;
             f.Kind = SceneKind.Rain;
             f.Spin = (k % 2 == 0) ? 2.0f : 1.0f; // half cascade back down onto taskbar/lower windows!
-            f.Size = Rnd.F(2.0f, 3.5f) * szMul;
-            f.Alpha = 0.96f;
+            f.Size = Rnd.F(1.9f, 3.1f) * szMul;
+            f.Alpha = 0.94f;
             f.R = Rnd.F(0.60f, 0.88f); f.G = Rnd.F(0.86f, 0.98f); f.B = 1.0f;
-            f.X = x + Rnd.F(-4f, 4f);
+            f.X = x + Rnd.F(-3f, 3f);
             f.Y = y - 1.5f;
-            f.Vx = (swipeVx * Rnd.F(0.45f, 1.05f) + Rnd.F(-65f, 65f)) * spdMul;
-            f.Vy = (-Rnd.F(55f, 155f) + Math.Clamp(swipeVy * 0.35f, -90f, 50f)) * spdMul;
+            f.Vx = (swipeVx * Rnd.F(0.42f, 0.95f) + Rnd.F(-50f, 50f)) * spdMul;
+            f.Vy = (-Rnd.F(48f, 130f) + Math.Clamp(swipeVy * 0.30f, -75f, 45f)) * spdMul;
             f.IgnoreId = sourceId;
             f.IgnoreUntil = t + 0.35f;
-            f.Life = Rnd.F(1.2f, 2.4f);
+            f.Life = Rnd.F(0.95f, 1.85f);
             f.MaxLife = f.Life;
         }
     }
@@ -1324,7 +1516,7 @@ sealed class SnowWorld
             }
             else if ((f.Kind == SceneKind.Rain || f.Kind == SceneKind.Storm) && d2 < 520f)
             {
-                float sProb = SplashLevel == 0 ? 0f : (SplashLevel == 1 ? 0.25f : (SplashLevel >= 3 ? 1.0f : 0.65f));
+                float sProb = SplashLevel == 0 ? 0f : (SplashLevel == 1 ? 0.12f : (SplashLevel >= 3 ? 0.38f : 0.22f));
                 if (Rnd.F(0, 1) < sProb) SpawnSplash(f.X, f.Y, 0.80f, 0.92f, 1.0f, 3, 10f, addRipple: false, waterSplash: true);
                 Recycle(i);
             }
@@ -1463,7 +1655,8 @@ sealed class SnowWorld
             f.Resting = false; f.RestSurfaceId = -1; f.InFront = false; f.Layer = 2; f.Kind = SceneKind.Fireworks;
             f.Size = Rnd.F(1.6f, 2.8f);
             f.Alpha = 0.96f;
-            (f.R, f.G, f.B) = EffectiveScene == SceneKind.Snow ? (0.94f, 0.98f, 1.0f) : (1.0f, Rnd.F(0.76f, 0.95f), Rnd.F(0.42f, 0.85f));
+            (f.R, f.G, f.B) = (HasWeather(SceneKind.Snow) && !HasWeather(SceneKind.Fireworks) && !HasWeather(SceneKind.Sun))
+                ? (0.94f, 0.98f, 1.0f) : (1.0f, Rnd.F(0.76f, 0.95f), Rnd.F(0.42f, 0.85f));
             f.X = mx; f.Y = my;
             f.Vx = MathF.Cos(ang) * spd; f.Vy = MathF.Sin(ang) * spd - 20f;
             f.Life = Rnd.F(0.35f, 0.62f); f.MaxLife = f.Life;
@@ -1526,6 +1719,14 @@ sealed class SnowWorld
             f.Vx = MathF.Cos(ang) * spd; f.Vy = MathF.Sin(ang) * spd;
             f.Life = Rnd.F(0.55f, 0.95f); f.MaxLife = f.Life;
         }
+        if (HasWeather(SceneKind.Confetti))
+        {
+            for (int k = 0; k < 10 && Flakes.Count < ParticleCap; k++)
+            {
+                float ang = Rnd.F(0, 6.28f), spd = Rnd.F(45f, 145f);
+                SpawnCascadeAmbient(x, y, MathF.Cos(ang) * spd, MathF.Sin(ang) * spd - 35f, SceneKind.Confetti, BurstId);
+            }
+        }
     }
 
     void InitRocket(Flake f, float x, float launchY)
@@ -1576,7 +1777,7 @@ sealed class SnowWorld
         if (CelebrationTimer > 0) CelebrationTimer = MathF.Max(0, CelebrationTimer - dt);
 
         // Sky easter eggs: Santa sleigh in Snow, glowing Comet in Stars/Aurora
-        if (SkyEffectsOn && EffectiveScene == SceneKind.Snow)
+        if (SkyEffectsOn && HasWeather(SceneKind.Snow))
         {
             NextSleighAt -= dt;
             if (NextSleighAt <= 0 && SleighX < -100f) { SleighX = -80f; }
@@ -1588,7 +1789,7 @@ sealed class SnowWorld
         }
         else SleighX = -120f;
 
-        if (SkyEffectsOn && (EffectiveScene is SceneKind.Stars or SceneKind.Aurora))
+        if (SkyEffectsOn && (HasWeather(SceneKind.Stars) || HasWeather(SceneKind.Aurora)))
         {
             if (CometLife > 0) { CometLife -= dt; CometX += CometVx * dt; CometY += CometVy * dt; }
             else
@@ -1608,10 +1809,10 @@ sealed class SnowWorld
         else CometLife = 0f;
 
         // Campfire sparks
-        if (CampfireOn && Ground != null && EffectiveScene is SceneKind.Snow or SceneKind.Stars or SceneKind.Aurora or SceneKind.Fireflies or SceneKind.Leaves)
+        if (CampfireOn && Ground != null && (HasWeather(SceneKind.Snow) || HasWeather(SceneKind.Stars) || HasWeather(SceneKind.Aurora) || HasWeather(SceneKind.Fireflies) || HasWeather(SceneKind.Leaves)))
         {
             CampfireX = Math.Clamp(CampfireX, 72f, MathF.Max(72f, W - 72f));
-            if (Rnd.F(0, 1) < 0.22f && Flakes.Count < Cfg.MaxClumps + Cfg.TargetFlakes + 50)
+            if (Rnd.F(0, 1) < 0.22f && Flakes.Count < ParticleCap)
             {
                 var f = Obtain();
                 f.Clump = false; f.IsTrail = false; f.IsSplash = false; f.IsRocket = false; f.IsSpark = true;
@@ -1623,7 +1824,7 @@ sealed class SnowWorld
                 f.Life = Rnd.F(0.45f, 0.95f); f.MaxLife = f.Life;
             }
         }
-        if (MouseTrailMode > 0 && EffectiveScene != SceneKind.Off && !float.IsNaN(lastTrailX))
+        if (MouseTrailMode > 0 && MixCount > 0 && !float.IsNaN(lastTrailX))
         {
             if (!IsPointInWindow(mx, my))
             {
@@ -1895,46 +2096,65 @@ sealed class SnowWorld
 
         var eff = EffectiveScene;
         int tier = IntensityTier;
-        if (eff != SceneKind.Rain && eff != SceneKind.Storm)
+        bool hasSnow = HasWeather(SceneKind.Snow), hasRain = HasWeather(SceneKind.Rain), hasStorm = HasWeather(SceneKind.Storm),
+             hasWind = HasWeather(SceneKind.Wind), hasSun = HasWeather(SceneKind.Sun), hasLeaves = HasWeather(SceneKind.Leaves),
+             hasBlossoms = HasWeather(SceneKind.Blossoms);
+        bool anyRain = hasRain || hasStorm;
+
+        if (!anyRain)
         {
-            float evap = (eff == SceneKind.Sun ? 0.32f : 0.10f) * dt;
+            float evap = (hasSun ? 0.32f : 0.10f) * dt;
             foreach (var p in Piles.Values) p.EvaporateWater(evap);
             Ground.EvaporateWater(evap);
         }
-        if (eff != SceneKind.Leaves && eff != SceneKind.Blossoms)
+        else if (hasSun)
+        {
+            // Sunshower evaporation gently vaporizes excess puddles
+            foreach (var p in Piles.Values) p.EvaporateWater(0.06f * dt);
+            Ground.EvaporateWater(0.06f * dt);
+        }
+        if (!hasLeaves && !hasBlossoms)
         {
             float fade = 0.42f * dt;
             foreach (var p in Piles.Values) p.FadeLeaves(fade);
             Ground.FadeLeaves(fade);
         }
-        if (eff is SceneKind.Wind or SceneKind.Sun or SceneKind.Stars or SceneKind.Aurora or SceneKind.Fireflies or SceneKind.Bubbles or SceneKind.Confetti or SceneKind.Fireworks)
+
+        Span<SceneKind> ambActive = stackalloc SceneKind[8];
+        int ambCount = 0;
+        foreach (var k in MixableScenes)
         {
-            // Sky/ambient scenes gradually deposit their signature shimmer/foam/stardust/embers on open window tops & taskbar
+            if (HasWeather(k) && k is SceneKind.Wind or SceneKind.Sun or SceneKind.Stars or SceneKind.Aurora or SceneKind.Fireflies or SceneKind.Bubbles or SceneKind.Confetti or SceneKind.Fireworks)
+                ambActive[ambCount++] = k;
+        }
+        if (ambCount > 0)
+        {
+            SceneKind chosenAmb = ambActive[((int)(t * 3.0f)) % ambCount];
             float tierMul = tier == 0 ? 0.65f : (tier == 2 ? 1.55f : 1.0f);
-            float baseRate = (eff is SceneKind.Stars or SceneKind.Aurora or SceneKind.Fireflies or SceneKind.Bubbles or SceneKind.Fireworks)
+            float baseRate = (chosenAmb is SceneKind.Stars or SceneKind.Aurora or SceneKind.Fireflies or SceneKind.Bubbles or SceneKind.Fireworks)
                 ? 0.28f * tierMul * MathF.Max(0.85f, MathF.Sqrt(LayerScale))
                 : 0.14f * tierMul * MathF.Max(0.85f, MathF.Sqrt(LayerScale));
             int colSamples = tier == 2 ? 4 : 2;
             foreach (var p in Piles.Values)
             {
-                if (p.AmbKind != SceneKind.Off && p.AmbKind != eff) p.FadeAmbient(0.65f * dt);
+                if (p.AmbKind != SceneKind.Off && !HasWeather(p.AmbKind)) p.FadeAmbient(0.65f * dt);
                 if (p.Count > 0)
                 {
                     for (int s = 0; s < colSamples; s++)
                     {
                         int rc = (int)Rnd.F(0, p.Count);
-                        if (rc >= 0 && rc < p.Count && !p.Occ[rc]) p.AddAmbient(rc, baseRate * dt * 14f, eff);
+                        if (rc >= 0 && rc < p.Count && !p.Occ[rc]) p.AddAmbient(rc, baseRate * dt * 14f, chosenAmb);
                     }
                 }
             }
-            if (Ground.AmbKind != SceneKind.Off && Ground.AmbKind != eff) Ground.FadeAmbient(0.65f * dt);
+            if (Ground.AmbKind != SceneKind.Off && !HasWeather(Ground.AmbKind)) Ground.FadeAmbient(0.65f * dt);
             if (Ground.Count > 0)
             {
                 float gGain = GroundIsTaskbar ? Cfg.TaskbarGain : 1f;
                 for (int s = 0; s < colSamples + 2; s++)
                 {
                     int rc = (int)Rnd.F(0, Ground.Count);
-                    if (rc >= 0 && rc < Ground.Count && !Ground.Occ[rc]) Ground.AddAmbient(rc, baseRate * dt * 14f * gGain, eff);
+                    if (rc >= 0 && rc < Ground.Count && !Ground.Occ[rc]) Ground.AddAmbient(rc, baseRate * dt * 14f * gGain, chosenAmb);
                 }
             }
         }
@@ -1946,9 +2166,9 @@ sealed class SnowWorld
         }
 
         // Edge drips from rain-filled windows onto lower windows & taskbar
-        if (eff is SceneKind.Rain or SceneKind.Storm && FootprintsOn)
+        if (anyRain && FootprintsOn)
         {
-            float dripProb = (eff == SceneKind.Storm ? 0.42f : 0.24f) * (tier == 2 ? 1.4f : (tier == 0 ? 0.65f : 1f));
+            float dripProb = (hasStorm ? 0.44f : 0.25f) * (hasWind ? 1.30f : 1.0f) * (tier == 2 ? 1.4f : (tier == 0 ? 0.65f : 1f));
             foreach (var w in Order)
             {
                 if (!Piles.TryGetValue(w.Id, out var wp) || wp.Count < 8 || wp.WaterTotal < 1.8f) continue;
@@ -1963,17 +2183,18 @@ sealed class SnowWorld
                 float edgeX = corner ? (dx < w.L + 16 ? w.L - 1.5f : w.R + 1.5f) : dx;
                 wp.W[cEdge] = MathF.Max(0f, wp.W[cEdge] - 0.14f);
                 wp.WaterDirty = true;
-                SpawnWaterDrop(edgeX, w.T + 1f, Rnd.F(-8f, 8f), Rnd.F(15f, 45f), Rnd.F(2.0f, 3.2f), w.Id, 0.35f);
+                SpawnWaterDrop(edgeX, w.T + 1f, Rnd.F(-8f, 8f) + (hasWind ? 28f : 0f), Rnd.F(15f, 45f), Rnd.F(2.0f, 3.2f), w.Id, 0.35f);
             }
         }
 
-        if (eff == SceneKind.Storm && t >= nextFlashAt)
+        if (hasStorm && t >= nextFlashAt)
         {
             StormFlash = Rnd.F(0.88f, 1.0f);
             StormBoltX = Rnd.F(0.16f, 0.84f);
             StormBoltSeed++;
-            float minGap = tier == 2 ? 5.0f : (tier == 1 ? 7.2f : 9.5f);
-            float maxGap = tier == 2 ? 8.0f : (tier == 1 ? 10.5f : 13.0f);
+            float windPace = hasWind ? 0.80f : 1.0f;
+            float minGap = (tier == 2 ? 5.0f : (tier == 1 ? 7.2f : 9.5f)) * windPace;
+            float maxGap = (tier == 2 ? 8.0f : (tier == 1 ? 10.5f : 13.0f)) * windPace;
             float burstProb = tier == 2 ? 0.55f : 0.40f;
             if (inStormBurst)
             {
@@ -1999,9 +2220,12 @@ sealed class SnowWorld
             }
         }
 
-        // A few sines at different frequencies add up to gusty wind
+        // Combined wind gusts when mixing Wind or Storm with other scenes (e.g., Snow+Storm blizzard, Wind+Leaves whirlwind)
         float wind = 14 * MathF.Sin(t * 0.11f) + 9 * MathF.Sin(t * 0.37f + 1.3f) + 6 * MathF.Sin(t * 0.9f + 0.4f);
-        int normal = 0;
+        if (hasWind) wind += 140f + 62f * MathF.Sin(t * 0.55f);
+        if (hasStorm) wind += 80f + 40f * MathF.Sin(t * 0.85f + 0.7f);
+
+        Span<int> countsByKind = stackalloc int[16];
         for (int i = Flakes.Count - 1; i >= 0; i--)
         {
             var f = Flakes[i];
@@ -2018,7 +2242,7 @@ sealed class SnowWorld
             {
                 f.Life -= dt;
                 f.Vy += Cfg.Gravity * 0.22f * dt;
-                f.X += f.Vx * dt;
+                f.X += (f.Vx + wind * 0.18f) * dt;
                 f.Y += f.Vy * dt;
                 if (f.Life <= 0 || f.Y <= H * 0.055f || f.Vy >= 10f)
                 {
@@ -2026,14 +2250,14 @@ sealed class SnowWorld
                     Recycle(i);
                     continue;
                 }
-                normal++;
+                countsByKind[(int)f.Kind]++;
                 continue;
             }
             else if (f.IsSpark)
             {
                 f.Life -= dt;
                 f.Vy += Cfg.Gravity * (f.Kind == SceneKind.Fireflies ? -0.05f : 0.28f) * dt;
-                f.Vx *= MathF.Max(0, 1 - 1.6f * dt);
+                f.Vx = f.Vx * MathF.Max(0, 1 - 1.6f * dt) + wind * 0.28f * dt;
                 f.X += f.Vx * dt;
                 f.Y += f.Vy * dt;
                 f.Alpha = Math.Clamp(f.Life / MathF.Max(0.1f, f.MaxLife), 0, 1);
@@ -2077,13 +2301,26 @@ sealed class SnowWorld
             }
             else if (f.Resting)
             {
+                // Wind gusts scoop resting leaves/blossoms/confetti back up into flight!
+                if ((hasWind || hasStorm) && Rnd.F(0, 1) < (hasWind ? 0.012f : 0.005f))
+                {
+                    f.Resting = false;
+                    f.IgnoreId = f.RestSurfaceId; f.IgnoreUntil = t + 0.45f;
+                    f.RestSurfaceId = -1;
+                    f.Vx = wind * 0.50f + Rnd.F(-25f, 45f);
+                    f.Vy = -Rnd.F(42f, 95f);
+                    f.Spin = Rnd.F(-6f, 6f);
+                    f.Life = 0f;
+                    countsByKind[(int)f.Kind]++;
+                    continue;
+                }
                 f.Life -= dt;
                 if (f.Life <= 0 || !TryGetSurface(f.RestSurfaceId, out var rp, out _)) { Recycle(i); continue; }
                 int rc = rp.Col(f.X);
                 if (rc < 0 || rp.Occ[rc]) { Recycle(i); continue; }
                 f.Y = rp.Surface(rc) - 1.5f;
                 if (f.Life < 0.8f) f.Alpha = MathF.Min(f.Alpha, f.Life);
-                normal++;
+                countsByKind[(int)f.Kind]++;
                 continue;
             }
             else if (f.Clump)
@@ -2105,7 +2342,7 @@ sealed class SnowWorld
             }
             else if (f.Kind == SceneKind.Fireflies)
             {
-                f.X += (f.Vx + MathF.Sin(t * 1.4f + f.Phase) * 26f) * dt;
+                f.X += (f.Vx + wind * 0.12f + MathF.Sin(t * 1.4f + f.Phase) * 26f) * dt;
                 f.Y += (f.Vy + MathF.Cos(t * 1.1f + f.Phase) * 18f) * dt;
                 if (f.X < 10) f.Vx = MathF.Abs(f.Vx); else if (f.X > W - 10) f.Vx = -MathF.Abs(f.Vx);
                 if (f.Y < 20) f.Vy = MathF.Abs(f.Vy); else if (f.Y > H - 40) f.Vy = -MathF.Abs(f.Vy);
@@ -2133,12 +2370,13 @@ sealed class SnowWorld
             }
 
             bool gone = false;
-            // Pop bubbles on mouse touch or bumping a window with smooth bubble blast
+            // Pop bubbles on mouse touch, bumping a window, or raindrops hitting them during Rain+Bubbles / Storm+Bubbles
             if (f.Kind == SceneKind.Bubbles && !f.IsTrail && !f.IsSplash)
             {
                 float bdx = f.X - MouseX, bdy = f.Y - MouseY;
                 bool hit = bdx * bdx + bdy * bdy <= (f.Size + 8) * (f.Size + 8);
                 if (!hit) foreach (var w in Order) if (w.Contains(f.X, f.Y) && MathF.Abs(f.Y - w.B) < 12) { hit = true; break; }
+                if (!hit && anyRain && f.Y > 40f && Rnd.F(0, 1) < (hasStorm ? 0.0045f : 0.0022f)) hit = true;
                 if (hit)
                 {
                     SpawnBubbleBlast(f.X, f.Y, f.Size, f.R, f.G, f.B);
@@ -2210,8 +2448,8 @@ sealed class SnowWorld
                 {
                     if (isRain)
                     {
-                        float hitProb = SplashLevel == 0 ? 0f : (SplashLevel == 1 ? 0.35f : (SplashLevel >= 3 ? 1.0f : 0.82f));
-                        if (isWaterDrop || Rnd.F(0, 1) < hitProb)
+                        float hitProb = SplashLevel == 0 ? 0f : (SplashLevel == 1 ? 0.16f : (SplashLevel >= 3 ? 0.50f : 0.30f));
+                        if ((isWaterDrop && SplashLevel > 0) || Rnd.F(0, 1) < hitProb)
                         {
                             bool deep = hitWaterDepth > 0.30f;
                             int drops = isWaterDrop ? 3 : (f.Kind == SceneKind.Storm ? (deep ? 4 : 3) : (deep ? 3 : 2));
@@ -2221,7 +2459,7 @@ sealed class SnowWorld
                     }
                     else if (f.Clump && f.Kind == SceneKind.Snow)
                     {
-                        if (Rnd.F(0, 1) < 0.55f) SpawnSplash(f.X, hitY, 0.96f, 0.98f, 1.0f, 2, 8f, addRipple: false);
+                        if (Rnd.F(0, 1) < 0.45f) SpawnSplash(f.X, hitY, 0.96f, 0.98f, 1.0f, 2, 8f, addRipple: false);
                     }
                     else if (isLeaf || (f.Kind == SceneKind.Confetti && f.Clump))
                     {
@@ -2273,23 +2511,38 @@ sealed class SnowWorld
             }
 
             if (gone) Recycle(i);
-            else if (!f.Clump && !f.IsTrail && !f.IsSplash && !f.IsSpark) normal++;
+            else if (!f.Clump && !f.IsTrail && !f.IsSplash && !f.IsSpark) countsByKind[(int)f.Kind]++;
         }
 
-        if (eff == SceneKind.Off) { lastEffScene = eff; return; }
-        int target = SceneTarget(eff);
-        bool scatterAcrossScreen = eff is SceneKind.Stars or SceneKind.Aurora or SceneKind.Fireflies or SceneKind.Sun;
-        if (eff != lastEffScene)
+        if (MixCount == 0) { lastEffScene = SceneKind.Off; lastMixMask = MixMask; lastMixMode = MixMode; return; }
+
+        Span<SceneKind> active = stackalloc SceneKind[14];
+        int activeCount = 0;
+        foreach (var sc in MixableScenes) if (HasWeather(sc)) active[activeCount++] = sc;
+
+        bool sceneChanged = MixMode != lastMixMode || (MixMode ? MixMask != lastMixMask : eff != lastEffScene);
+        lastEffScene = eff;
+        lastMixMask = MixMask;
+        lastMixMode = MixMode;
+
+        for (int sIdx = 0; sIdx < activeCount; sIdx++)
         {
-            lastEffScene = eff;
-            int need = Math.Max(0, target - normal);
-            for (int k = 0; k < need; k++)
-                SpawnFlake(eff == SceneKind.Fireworks ? null : Rnd.F(-20f, MathF.Max(40f, H * 0.92f)));
-            return;
+            var sc = active[sIdx];
+            int targetSc = EffectiveTargetFor(sc, activeCount);
+            bool scatterSc = sc is SceneKind.Stars or SceneKind.Aurora or SceneKind.Fireflies or SceneKind.Sun;
+            int need = Math.Max(0, targetSc - countsByKind[(int)sc]);
+            if (sceneChanged)
+            {
+                for (int k = 0; k < need; k++)
+                    SpawnFlake(sc == SceneKind.Fireworks ? null : Rnd.F(-20f, MathF.Max(40f, H * 0.92f)), sc);
+            }
+            else
+            {
+                int maxPerFrame = sc == SceneKind.Fireworks ? (tier == 2 ? 5 : (tier == 1 ? 3 : 2)) : Math.Max(22, targetSc / 7);
+                int deficit = Math.Min(maxPerFrame, need);
+                for (int k = 0; k < deficit; k++) SpawnFlake(scatterSc ? Rnd.F(10, H - 30) : null, sc);
+            }
         }
-        int maxPerFrame = eff == SceneKind.Fireworks ? (tier == 2 ? 5 : (tier == 1 ? 3 : 2)) : Math.Max(22, target / 7);
-        int deficit = Math.Min(maxPerFrame, Math.Max(0, target - normal));
-        for (int k = 0; k < deficit; k++) SpawnFlake(scatterAcrossScreen ? Rnd.F(10, H - 30) : null);
     }
 
     // MARK: Fairy lights
@@ -3265,7 +3518,9 @@ sealed class SnowWorld
 
     public string BuddyAutoSummary => BuddyCount == 0
         ? "Auto: Count is 0 (increase count to show buddies)"
-        : EffectiveScene switch
+        : MixMode
+            ? (MixCount == 0 ? $"Auto ({BuddyCount}): Pick weathers to mix" : $"Auto ({BuddyCount}): Mixed {MixSummary} crew")
+            : EffectiveScene switch
         {
             SceneKind.Storm => $"Auto ({BuddyCount}): Umbrella Walkers, Ducks & Cats",
             SceneKind.Rain => $"Auto ({BuddyCount}): Umbrella Walkers, Ducks & Cats",
@@ -3386,8 +3641,10 @@ sealed class SnowWorld
     {
         var eff = EffectiveScene;
         int count = Math.Clamp(BuddyCount, 0, 10);
-        if (eff == lastBuddyScene && BuddiesAuto == lastBuddyAuto && count == lastBuddyCount && ManualMask == lastManualMask) return;
+        if (eff == lastBuddyScene && MixMode == lastBuddyMix && MixMask == lastBuddyMixMask && BuddiesAuto == lastBuddyAuto && count == lastBuddyCount && ManualMask == lastManualMask) return;
         lastBuddyScene = eff;
+        lastBuddyMix = MixMode;
+        lastBuddyMixMask = MixMask;
         lastBuddyAuto = BuddiesAuto;
         lastBuddyCount = count;
         lastManualMask = ManualMask;
@@ -3396,10 +3653,31 @@ sealed class SnowWorld
         if (count == 0) desired = Array.Empty<(CompanionKind, int)>();
         else if (BuddiesAuto)
         {
-            var full = CastForScene(eff);
-            int take = Math.Min(count, full.Length);
-            desired = new (CompanionKind, int)[take];
-            Array.Copy(full, desired, take);
+            if (MixMode && MixCount > 1)
+            {
+                var lists = new List<(CompanionKind kind, int variant)[]>(MixCount);
+                foreach (var sk in MixableScenes)
+                    if (HasWeather(sk)) lists.Add(CastForScene(sk));
+                var mixed = new List<(CompanionKind kind, int variant)>(count);
+                for (int round = 0; mixed.Count < count && round < 10; round++)
+                {
+                    for (int li = 0; li < lists.Count && mixed.Count < count; li++)
+                    {
+                        var arr = lists[li];
+                        if (round >= arr.Length) continue;
+                        var cand = arr[round];
+                        if (!mixed.Contains(cand)) mixed.Add(cand);
+                    }
+                }
+                desired = mixed.ToArray();
+            }
+            else
+            {
+                var full = CastForScene(eff);
+                int take = Math.Min(count, full.Length);
+                desired = new (CompanionKind, int)[take];
+                Array.Copy(full, desired, take);
+            }
         }
         else desired = BuildManualCast(count);
 
@@ -3498,11 +3776,12 @@ sealed class SnowWorld
 
     void StepBuddies(float dt)
     {
-        if (!BuddiesOn) { dragBuddy = null; Buddies.Clear(); lastBuddyScene = (SceneKind)(-1); return; }
+        if (!BuddiesOn) { dragBuddy = null; Buddies.Clear(); lastBuddyScene = (SceneKind)(-1); lastBuddyMixMask = -1; return; }
         SyncBuddies();
 
         float groundY = Ground?.TopY ?? H;
         float screenMinX = 30f, screenMaxX = MathF.Max(screenMinX, W - 30f);
+        Span<int> acts = stackalloc int[7];
 
         for (int i = 0; i < Buddies.Count; i++)
         {
@@ -3525,12 +3804,12 @@ sealed class SnowWorld
             if (!BuddyPlayOn) { b.LookUpTimer = 0f; b.ActionTimer = 0f; b.JumpY = 0f; b.JumpVy = 0f; }
 
             // Umbrella drips in Rain/Storm
-            if (FootprintsOn && b.Kind == CompanionKind.Person && EffectiveScene is SceneKind.Rain or SceneKind.Storm && b.DripCooldown <= 0 && Flakes.Count < Cfg.MaxClumps + Cfg.TargetFlakes + 50)
+            if (FootprintsOn && b.Kind == CompanionKind.Person && (HasWeather(SceneKind.Rain) || HasWeather(SceneKind.Storm)) && b.DripCooldown <= 0 && Flakes.Count < Cfg.MaxClumps + Cfg.TargetFlakes + 50)
             {
                 b.DripCooldown = Rnd.F(0.22f, 0.48f);
                 var f = Obtain();
                 f.Clump = false; f.IsTrail = false; f.IsSplash = true; f.IsRocket = false; f.IsSpark = false;
-                f.Resting = false; f.RestSurfaceId = -1; f.InFront = false; f.Layer = 2; f.Kind = SceneKind.Rain; f.Spin = 1f;
+                f.Resting = false; f.RestSurfaceId = -1; f.InFront = false; f.Layer = 2; f.Kind = HasWeather(SceneKind.Storm) ? SceneKind.Storm : SceneKind.Rain; f.Spin = 1f;
                 f.Size = 1.4f; f.Alpha = 0.85f; f.R = 0.72f; f.G = 0.88f; f.B = 1.0f;
                 f.X = b.X + b.Dir * 3.6f + (Rnd.F(0, 1) < 0.5f ? -11f : 11f);
                 f.Y = b.Y - 26f;
@@ -3552,7 +3831,8 @@ sealed class SnowWorld
                     continue;
                 }
                 b.SurfaceId = -1; b.SurfaceOrderIndex = -1;
-                float speedScale = EffectiveScene == SceneKind.Wind ? 1.3f : 1.0f;
+                float speedScale = HasWeather(SceneKind.Wind) && HasWeather(SceneKind.Storm) ? 1.55f
+                    : ((HasWeather(SceneKind.Wind) || HasWeather(SceneKind.Storm)) ? 1.3f : 1.0f);
                 b.Phase += dt * (b.Kind == CompanionKind.Butterfly ? 9.5f : 7.8f);
                 b.X += b.Dir * b.Speed * speedScale * dt;
                 b.Y += MathF.Sin(b.Phase * 0.35f + i) * 30f * dt;
@@ -3644,13 +3924,13 @@ sealed class SnowWorld
                 continue;
             }
 
-            // Penguin occasional belly slide on snow
-            if (b.Kind == CompanionKind.Penguin && EffectiveScene == SceneKind.Snow && b.SlideTimer <= 0 && Rnd.F(0, 1) < 0.004f)
+            // Penguin occasional belly slide on snow (even brisker when Storm/Wind join Snow)
+            if (b.Kind == CompanionKind.Penguin && HasWeather(SceneKind.Snow) && b.SlideTimer <= 0 && Rnd.F(0, 1) < (HasWeather(SceneKind.Wind) || HasWeather(SceneKind.Storm) ? 0.007f : 0.004f))
                 b.SlideTimer = Rnd.F(1.0f, 1.8f);
 
             b.Phase += dt * (b.Kind == CompanionKind.Rabbit ? 8.5f : 6.5f);
             float spd = b.Speed
-                * (EffectiveScene == SceneKind.Storm && b.Kind == CompanionKind.Cat ? 1.35f : 1.0f)
+                * (HasWeather(SceneKind.Storm) && b.Kind == CompanionKind.Cat ? 1.35f : 1.0f)
                 * (b.SlideTimer > 0 ? 1.85f : 1.0f)
                 * (mouseNear ? 1.35f : 1.0f);
             b.X += b.Dir * spd * dt;
@@ -3707,8 +3987,7 @@ sealed class SnowWorld
                 if (BuddyEmotesOn && b.EmoteCooldown <= 0f) { SpawnEmote(b.X, b.Y - 26f, 0, 1.0f, 0.52f, 0.28f); b.EmoteCooldown = 4.0f; }
             }
 
-            // Weather-unique playful companion interactions (toggled via Buddy Play)
-            var eff = EffectiveScene;
+            // Weather-unique playful companion interactions (toggled via Buddy Play; in Mix Mode chooses randomly among all active weather games!)
             if (BuddyPlayOn && b.ActionCooldown <= 0f)
             {
                 b.ActionCooldown = Rnd.F(1.8f, 4.8f);
@@ -3716,7 +3995,17 @@ sealed class SnowWorld
                 bool willAct = b.PlayRole != 2 || Rnd.F(0, 1) < 0.25f;
                 if (willAct)
                 {
-                    if (eff == SceneKind.Fireworks)
+                    int actN = 0;
+                    if (HasWeather(SceneKind.Fireworks)) acts[actN++] = 0;
+                    if (HasWeather(SceneKind.Snow) && Shots.Count < 32 && b.Kind != CompanionKind.Penguin) acts[actN++] = 1;
+                    if (HasWeather(SceneKind.Rain) || HasWeather(SceneKind.Storm)) acts[actN++] = 2;
+                    if (HasWeather(SceneKind.Stars) || HasWeather(SceneKind.Aurora) || HasWeather(SceneKind.Fireflies)) acts[actN++] = 3;
+                    if (HasWeather(SceneKind.Leaves) || HasWeather(SceneKind.Wind) || HasWeather(SceneKind.Blossoms)) acts[actN++] = 4;
+                    if (HasWeather(SceneKind.Bubbles)) acts[actN++] = 5;
+                    if ((HasWeather(SceneKind.Confetti) || HasWeather(SceneKind.Sun)) && Shots.Count < 36) acts[actN++] = 6;
+
+                    int chosen = actN > 0 ? acts[(int)Rnd.F(0, actN)] : -1;
+                    if (chosen == 0)
                     {
                         bool launcher = b.Kind == CompanionKind.Person && (b.PlayRole == 0 || (b.PlayRole == 1 && Rnd.F(0, 1) < 0.35f));
                         if (launcher)
@@ -3745,7 +4034,7 @@ sealed class SnowWorld
                             if (BuddyEmotesOn && b.EmoteCooldown <= 0f && Rnd.F(0, 1) < 0.65f) { SpawnEmote(b.X, b.Y - 26f, 2, 1.0f, 0.86f, 0.30f); b.EmoteCooldown = 3.2f; }
                         }
                     }
-                    else if (eff == SceneKind.Snow && Shots.Count < 32 && b.Kind != CompanionKind.Penguin)
+                    else if (chosen == 1)
                     {
                         Companion partner = null;
                         float bestD = 320f;
@@ -3772,16 +4061,16 @@ sealed class SnowWorld
                             Shots.Add(new BuddyShot { X = b.X + b.Dir * 6f, Y = b.Y - 14f, Vx = b.Dir * Rnd.F(125f, 210f), Vy = -Rnd.F(105f, 145f), Age = 0, MaxAge = 0.85f, Size = 4.4f, R = 0.97f, G = 0.99f, B = 1.0f, Kind = 0 });
                         }
                     }
-                    else if (eff is SceneKind.Rain or SceneKind.Storm)
+                    else if (chosen == 2)
                     {
                         b.JumpVy = Rnd.F(110f, 145f);
                         b.ActionTimer = 0.50f;
                         SpawnSplash(b.X, surf.TopY - (col >= 0 ? surf.W[col] : 0f), 0.76f, 0.94f, 1.0f, 7, 20f, addRipple: true, waterSplash: true);
                         if (BuddyEmotesOn && b.EmoteCooldown <= 0f && Rnd.F(0, 1) < 0.5f) { SpawnEmote(b.X, b.Y - 26f, 1, 0.56f, 0.88f, 1.0f); b.EmoteCooldown = 3.2f; }
                     }
-                    else if (eff is SceneKind.Stars or SceneKind.Aurora or SceneKind.Fireflies)
+                    else if (chosen == 3)
                     {
-                        if (b.PlayRole == 1 && eff == SceneKind.Fireflies)
+                        if (b.PlayRole == 1 && HasWeather(SceneKind.Fireflies))
                         {
                             b.JumpVy = Rnd.F(100f, 135f);
                             b.ActionTimer = 0.55f;
@@ -3796,33 +4085,34 @@ sealed class SnowWorld
                             if (BuddyEmotesOn && b.EmoteCooldown <= 0f) { SpawnEmote(b.X, b.Y - 26f, 2, 0.62f, 0.94f, 1.0f); b.EmoteCooldown = 3.5f; }
                         }
                     }
-                    else if (eff is SceneKind.Leaves or SceneKind.Wind or SceneKind.Blossoms)
+                    else if (chosen == 4)
                     {
                         b.JumpVy = Rnd.F(105f, 140f);
                         b.ActionTimer = 0.55f;
-                        bool pink = eff == SceneKind.Blossoms;
+                        bool pink = HasWeather(SceneKind.Blossoms) && (!HasWeather(SceneKind.Leaves) || Rnd.F(0, 1) < 0.5f);
                         if (col >= 0 && !surf.Occ[col] && surf.L[col] > 0.3f) surf.L[col] = MathF.Max(0, surf.L[col] - 0.35f);
                         for (int k = 0; k < 4 && Flakes.Count < Cfg.MaxClumps + Cfg.TargetFlakes + 60; k++)
                             SpawnSweptLeaf(b.X + b.Dir * 5f, b.Y - 6f, b.Dir * Rnd.F(35f, 80f), -Rnd.F(65f, 125f), pink, b.SurfaceId);
                     }
-                    else if (eff == SceneKind.Bubbles)
+                    else if (chosen == 5)
                     {
                         b.JumpVy = Rnd.F(125f, 160f);
                         b.ActionTimer = 0.55f;
                         SpawnBubbleBlast(b.X + b.Dir * 6f, b.Y - 24f, 9f, Rnd.F(0.55f, 1f), Rnd.F(0.75f, 1f), 1.0f);
                     }
-                    else if (eff is SceneKind.Confetti or SceneKind.Sun && Shots.Count < 36)
+                    else if (chosen == 6)
                     {
+                        bool confetti = HasWeather(SceneKind.Confetti);
                         b.JumpVy = Rnd.F(105f, 138f);
                         b.WaitTimer = 0.55f; b.ActionTimer = 0.65f;
                         for (int k = 0; k < 5; k++)
                         {
-                            float cr = eff == SceneKind.Sun ? 1.0f : Rnd.F(0.28f, 1.0f);
-                            float cg = eff == SceneKind.Sun ? Rnd.F(0.75f, 0.95f) : Rnd.F(0.28f, 1.0f);
-                            float cb = eff == SceneKind.Sun ? 0.25f : Rnd.F(0.28f, 1.0f);
+                            float cr = !confetti ? 1.0f : Rnd.F(0.28f, 1.0f);
+                            float cg = !confetti ? Rnd.F(0.75f, 0.95f) : Rnd.F(0.28f, 1.0f);
+                            float cb = !confetti ? 0.25f : Rnd.F(0.28f, 1.0f);
                             Shots.Add(new BuddyShot { X = b.X, Y = b.Y - 16f, Vx = Rnd.F(-58f, 58f), Vy = -Rnd.F(85f, 155f), Age = 0, MaxAge = Rnd.F(0.60f, 1.05f), Size = 3.2f, R = cr, G = cg, B = cb, Kind = 1 });
                         }
-                        if (BuddyEmotesOn && b.EmoteCooldown <= 0f) { SpawnEmote(b.X, b.Y - 26f, eff == SceneKind.Sun ? 1 : 2, 1.0f, 0.86f, 0.32f); b.EmoteCooldown = 3.0f; }
+                        if (BuddyEmotesOn && b.EmoteCooldown <= 0f) { SpawnEmote(b.X, b.Y - 26f, !confetti ? 1 : 2, 1.0f, 0.86f, 0.32f); b.EmoteCooldown = 3.0f; }
                     }
                 }
             }
@@ -3915,11 +4205,11 @@ unsafe static class Render
             float lh = (p.L[ca] * (1 - fr) + p.L[cb] * fr) * s;
             float ah = (p.A[ca] * (1 - fr) + p.A[cb] * fr) * s;
 
-            if (ah >= 0.28f * s && ah > h && ah >= wh * 0.8f && p.AmbKind != SceneKind.Off)
+            float ar = 0f, ag = 0f, ab = 0f, aa = 0f;
+            bool hasAmb = ah >= 0.28f * s && p.AmbKind != SceneKind.Off;
+            if (hasAmb)
             {
-                float aTop = baseY - ah;
-                int yATop = (int)MathF.Floor(aTop);
-                float ar, ag, ab, aa = 0.82f;
+                aa = 0.82f;
                 switch (p.AmbKind)
                 {
                     case SceneKind.Aurora:
@@ -3983,6 +4273,12 @@ unsafe static class Render
                         break;
                     }
                 }
+            }
+
+            if (hasAmb && ah > h && ah >= wh * 0.8f)
+            {
+                float aTop = baseY - ah;
+                int yATop = (int)MathF.Floor(aTop);
                 for (int y = Math.Max(0, yATop); y < Math.Min(bh, (int)MathF.Ceiling(baseY)); y++)
                 {
                     float cov = y == yATop ? 1 - (aTop - yATop) : 1;
@@ -4027,23 +4323,69 @@ unsafe static class Render
             if (h < 0.3f * s) continue;
 
             float top = baseY - h;
+            bool mixedSlush = wh >= 0.28f * s;
+            float slushHeight = mixedSlush ? MathF.Min(h * 0.78f, wh) : 0f;
             // shadow: 1.5 logical px below the edge
             float shEnd = baseY + 1.5f * s;
             for (int y = Math.Max(0, (int)MathF.Floor(baseY)); y < Math.Min(bh, (int)MathF.Ceiling(shEnd)); y++)
             {
                 float cov = MathF.Min(1, shEnd - y);
-                Blend(buf + (long)y * bw + px, 0.9f * cov, 0.70f, 0.78f, 0.92f);
+                Blend(buf + (long)y * bw + px, 0.9f * cov, mixedSlush ? 0.52f : 0.70f, mixedSlush ? 0.72f : 0.78f, 0.92f);
             }
-            // body
+            // snow body (icy-wet slush gradient at bottom when mixed with Rain/Storm)
             int yTop = (int)MathF.Floor(top);
             for (int y = Math.Max(0, yTop); y < Math.Min(bh, (int)MathF.Ceiling(baseY)); y++)
             {
                 float cov = y == yTop ? 1 - (top - yTop) : 1;   // anti-aliased top edge
-                Blend(buf + (long)y * bw + px, 0.97f * cov, 1, 1, 1);
+                if (mixedSlush && y >= baseY - slushHeight)
+                    Blend(buf + (long)y * bw + px, 0.94f * cov, 0.78f, 0.90f, 0.99f);
+                else
+                    Blend(buf + (long)y * bw + px, 0.97f * cov, 1, 1, 1);
+            }
+
+            // Visible liquid runoff shimmer along snow+rain/storm slush zone
+            if (mixedSlush && wh <= h && slushHeight >= 0.35f * s)
+            {
+                float waveRipple = MathF.Sin(px * 0.08f - t * 5.2f) * 0.35f * s;
+                float sTop = baseY - slushHeight + waveRipple;
+                int ySTop = (int)MathF.Floor(sTop);
+                float shimmer = 0.5f + 0.5f * MathF.Sin(px * 0.11f + t * 5.8f);
+                for (int y = Math.Max(0, ySTop); y < Math.Min(bh, (int)MathF.Ceiling(baseY)); y++)
+                {
+                    float cov = y == ySTop ? 1 - (sTop - ySTop) : 1;
+                    bool crest = y <= ySTop + (int)MathF.Ceiling(1.1f * s);
+                    if (crest) Blend(buf + (long)y * bw + px, (0.62f + 0.18f * shimmer) * cov, 0.72f, 0.93f, 1.0f);
+                    else Blend(buf + (long)y * bw + px, 0.38f * cov, 0.24f, 0.60f, 0.96f);
+                }
+            }
+
+            // Leaves / petals resting atop snowbank in Snow + Leaves / Blossoms
+            if (lh >= 0.28f * s && lh <= h && MathF.Sin(px * 0.43f + 1.1f * MathF.Cos(px * 0.15f)) > 0.12f)
+            {
+                float tone = 0.5f + 0.5f * MathF.Sin(px * 0.19f + 0.8f * MathF.Cos(px * 0.07f));
+                float lr = p.LeafIsPink ? (0.94f + 0.06f * tone) : (0.82f + 0.14f * tone);
+                float lg = p.LeafIsPink ? (0.58f + 0.18f * tone) : (0.28f + 0.32f * tone);
+                float lb = p.LeafIsPink ? (0.74f + 0.14f * tone) : (0.08f + 0.08f * tone);
+                for (int y = Math.Max(0, yTop); y < Math.Min(bh, Math.Min((int)MathF.Ceiling(baseY), yTop + (int)MathF.Ceiling(2.2f * s))); y++)
+                {
+                    float cov = y == yTop ? 1 - (top - yTop) : 0.85f;
+                    Blend(buf + (long)y * bw + px, 0.82f * cov, lr, lg, lb);
+                }
+            }
+
+            // Ambient tint/glint atop snowbank when Snow is mixed with Aurora, Sun, Confetti, Fireworks, etc.
+            if (hasAmb && !(ah > h && ah >= wh * 0.8f))
+            {
+                float crestAlpha = p.AmbKind == SceneKind.Confetti ? 0.75f : 0.46f;
+                for (int y = Math.Max(0, yTop); y < Math.Min(bh, Math.Min((int)MathF.Ceiling(baseY), yTop + (int)MathF.Ceiling(2.0f * s))); y++)
+                {
+                    float cov = y == yTop ? 1 - (top - yTop) : 0.80f;
+                    Blend(buf + (long)y * bw + px, aa * crestAlpha * cov, MathF.Min(1f, ar * 1.1f), MathF.Min(1f, ag * 1.1f), MathF.Min(1f, ab * 1.1f));
+                }
             }
         }
 
-        // Draw delicate bubble beads atop bubble-foam ledges so Bubbles visibly sit on windows & taskbar
+        // Draw delicate bubble beads atop bubble-foam ledges (or snow+water slush) so Bubbles visibly sit on windows & taskbar
         if (p.AmbKind == SceneKind.Bubbles && p.AmbTotal > 2.5f)
         {
             int bStep = Math.Max(4, p.Count / 28);
@@ -4053,7 +4395,8 @@ unsafe static class Render
                 float bx = p.ColX(c) * s;
                 float br = Math.Clamp(2.2f + p.A[c] * 0.48f, 2.2f, 5.2f) * s;
                 float bob = MathF.Sin(t * 2.6f + c * 0.7f) * 1.1f * s;
-                float by = (p.TopY - p.A[c]) * s - br * 0.65f + bob;
+                float crestH = MathF.Max(p.A[c], MathF.Max(p.H[c], p.W[c]));
+                float by = (p.TopY - crestH) * s - br * 0.65f + bob;
                 if (by > 2 && by < bh - 2 && bx > 2 && bx < bw - 2)
                 {
                     Circle(buf, bw, bh, bx, by, br, 0.68f, 0.94f, 1.0f, 0.58f);
@@ -4718,24 +5061,29 @@ unsafe static class Render
             new Span<uint>(buf, bw * bh).Clear();
 
         var eff = w.EffectiveScene;
-        if (w.DayTintOn && eff != SceneKind.Off)
+        bool hasAnyWeather = w.MixMode ? w.MixCount > 0 : eff != SceneKind.Off;
+        if (w.DayTintOn && hasAnyWeather)
         {
-            float dr = eff is SceneKind.Sun or SceneKind.Leaves ? 1.0f : 0.96f;
-            float dg = eff is SceneKind.Sun or SceneKind.Leaves ? 0.62f : 0.54f;
-            float db = eff is SceneKind.Sun or SceneKind.Leaves ? 0.22f : 0.36f;
-            float da = eff is SceneKind.Stars or SceneKind.Aurora ? 0.045f : 0.085f;
+            bool warmTint = w.HasWeather(SceneKind.Sun) || w.HasWeather(SceneKind.Leaves);
+            bool nightTint = w.HasWeather(SceneKind.Stars) || w.HasWeather(SceneKind.Aurora);
+            float dr = warmTint ? 1.0f : 0.96f;
+            float dg = warmTint ? 0.62f : 0.54f;
+            float db = warmTint ? 0.22f : 0.36f;
+            float da = (nightTint && !warmTint) ? 0.045f : 0.085f;
             for (int i = 0; i < bw * bh; i++) Blend(buf + i, da, dr, dg, db);
         }
-        if (w.SkyEffectsOn && eff != SceneKind.Off) DrawSkyEffects(buf, bw, bh, w, s, eff);
-        if (eff == SceneKind.Sun)
+        if (w.SkyEffectsOn && hasAnyWeather) DrawSkyEffects(buf, bw, bh, w, s, eff);
+        if (w.HasWeather(SceneKind.Sun))
         {
             float sx = bw * 0.90f;
-            float rayPulse = 0.85f + 0.15f * MathF.Sin(w.Time * 0.8f);
+            bool cloudySun = w.HasWeather(SceneKind.Storm) || w.HasWeather(SceneKind.Rain);
+            float sunMul = cloudySun ? 0.72f : 1.0f;
+            float rayPulse = (0.85f + 0.15f * MathF.Sin(w.Time * 0.8f)) * sunMul;
             Line(buf, bw, bh, sx, 0, sx - 280f * s, 260f * s, 44f * s, 1.0f, 0.90f, 0.55f, 0.055f * rayPulse);
             Line(buf, bw, bh, sx, 0, sx - 170f * s, 310f * s, 32f * s, 1.0f, 0.92f, 0.62f, 0.065f * rayPulse);
             Line(buf, bw, bh, sx, 0, sx - 55f * s, 290f * s, 26f * s, 1.0f, 0.92f, 0.62f, 0.050f * rayPulse);
-            Glow(buf, bw, bh, sx, 0, 175f * s, 0.30f, 1.0f, 0.86f, 0.42f);
-            Glow(buf, bw, bh, sx, 0, 80f * s, 0.42f, 1.0f, 0.94f, 0.68f);
+            Glow(buf, bw, bh, sx, 0, 175f * s, 0.30f * sunMul, 1.0f, 0.86f, 0.42f);
+            Glow(buf, bw, bh, sx, 0, 80f * s, 0.42f * sunMul, 1.0f, 0.94f, 0.68f);
         }
         if (w.StormFlash > 0.01f)
         {
@@ -4779,7 +5127,7 @@ unsafe static class Render
         Pile(buf, bw, bh, w.Ground, w.Time, s);
         DrawSplashes(buf, bw, bh, w, s);
         if (w.FootprintsOn) DrawFootprints(buf, bw, bh, w, s);
-        if (w.CampfireOn && eff is SceneKind.Snow or SceneKind.Stars or SceneKind.Aurora or SceneKind.Fireflies or SceneKind.Leaves)
+        if (w.CampfireOn && (w.HasWeather(SceneKind.Snow) || w.HasWeather(SceneKind.Stars) || w.HasWeather(SceneKind.Aurora) || w.HasWeather(SceneKind.Fireflies) || w.HasWeather(SceneKind.Leaves)))
             DrawCampfire(buf, bw, bh, w, s);
         foreach (var rp in w.Ripples) DrawRipple(buf, bw, bh, rp, s);
         foreach (var ls in w.Lights.Values) Lights(buf, bw, bh, ls, w.Time, s);
@@ -4933,37 +5281,40 @@ unsafe static class Render
     static void DrawSkyEffects(uint* buf, int bw, int bh, SnowWorld w, float s, SceneKind eff)
     {
         // Aurora Borealis flowing vertical-ray Northern Lights curtains
-        if (eff == SceneKind.Aurora || (eff == SceneKind.Stars && ((int)(w.Time / 45f) % 2 == 1)))
+        if (w.HasWeather(SceneKind.Aurora) || (w.HasWeather(SceneKind.Stars) && ((int)(w.Time / 45f) % 2 == 1)))
         {
             float tierBoost = w.IntensityTier == 2 ? 1.25f : (w.IntensityTier == 0 ? 0.82f : 1.04f);
-            float intensity = (eff == SceneKind.Aurora ? 1.0f : 0.48f) * tierBoost;
+            float intensity = (w.HasWeather(SceneKind.Aurora) ? 1.0f : 0.48f) * tierBoost;
             DrawAuroraCurtain(buf, bw, bh, w, s, 0.24f, 165f, 0.52f, 0.0f, intensity * 0.82f);
             DrawAuroraCurtain(buf, bw, bh, w, s, 0.31f, 135f, 0.75f, 2.3f, intensity * 1.00f);
         }
 
-        // Translucent flowing silver-blue wind gust ribbons in Wind
-        if (eff == SceneKind.Wind)
+        // Translucent flowing silver-blue wind gust ribbons in Wind (intensified when Storm/Snow/Leaves join Wind!)
+        if (w.HasWeather(SceneKind.Wind) || (w.HasWeather(SceneKind.Storm) && (w.HasWeather(SceneKind.Snow) || w.HasWeather(SceneKind.Rain) || w.HasWeather(SceneKind.Leaves) || w.HasWeather(SceneKind.Blossoms))))
         {
-            for (int r = 0; r < 3; r++)
+            int ribbonCount = w.HasWeather(SceneKind.Wind) && w.HasWeather(SceneKind.Storm) ? 5 : (w.HasWeather(SceneKind.Wind) ? 3 : 2);
+            float galeMul = w.HasWeather(SceneKind.Storm) ? 1.45f : 1.0f;
+            float rAlpha = w.HasWeather(SceneKind.Wind) ? 0.22f : 0.14f;
+            for (int r = 0; r < ribbonCount; r++)
             {
                 float span = w.W + 360f;
-                float rx = (((w.Time * (150f + r * 42f) + r * 420f) % span) - 180f) * s;
-                float ry = (95f + r * 85f + MathF.Sin(w.Time * 1.8f + r * 1.7f) * 18f) * s;
+                float rx = (((w.Time * (150f + r * 42f) * galeMul + r * 390f) % span) - 180f) * s;
+                float ry = (88f + r * 72f + MathF.Sin(w.Time * 1.8f + r * 1.7f) * 18f) * s;
                 float prevX = rx - 140f * s, prevY = ry + MathF.Sin(w.Time * 2.2f + r) * 10f * s;
                 for (int seg = 1; seg <= 6; seg++)
                 {
                     float u = seg / 6f;
                     float nx = prevX + 42f * s;
-                    float ny = ry + MathF.Sin(u * MathF.PI * 2f + w.Time * 3.0f + r) * 9f * s;
+                    float ny = ry + MathF.Sin(u * MathF.PI * 2f + w.Time * 3.0f * galeMul + r) * 9f * s;
                     if (!w.IsPointInWindow(nx / s, ny / s, 6f))
-                        Line(buf, bw, bh, prevX, prevY, nx, ny, (2.2f - u * 1.1f) * s, 0.84f, 0.93f, 1.0f, 0.22f);
+                        Line(buf, bw, bh, prevX, prevY, nx, ny, (2.2f - u * 1.1f) * s, 0.84f, 0.93f, 1.0f, rAlpha);
                     prevX = nx; prevY = ny;
                 }
             }
         }
 
-        // Warm golden sunlit lens-flare bokeh orbs in Sun
-        if (eff == SceneKind.Sun)
+        // Warm golden sunlit lens-flare bokeh orbs (+ gentle sunshower rainbow arc when Sun meets Rain/Bubbles)
+        if (w.HasWeather(SceneKind.Sun))
         {
             float sx = bw * 0.90f;
             for (int k = 1; k <= 3; k++)
@@ -4973,12 +5324,34 @@ unsafe static class Render
                 if (!w.IsPointInWindow(bx / s, by / s, 20f))
                     Glow(buf, bw, bh, bx, by, (26f + k * 7f) * s, 0.14f, 1.0f, 0.88f, 0.44f);
             }
+            if (w.HasWeather(SceneKind.Rain) || w.HasWeather(SceneKind.Bubbles))
+            {
+                float cx = bw * 0.74f, cy = 225f * s, rxBase = 170f * s;
+                (float r, float g, float b)[] bands =
+                {
+                    (1.0f, 0.36f, 0.36f), (1.0f, 0.68f, 0.28f), (0.98f, 0.92f, 0.34f),
+                    (0.42f, 0.92f, 0.52f), (0.38f, 0.76f, 1.0f), (0.68f, 0.50f, 0.98f)
+                };
+                for (int bi = 0; bi < bands.Length; bi++)
+                {
+                    float rBand = rxBase - bi * 5.2f * s;
+                    for (int seg = 0; seg < 10; seg++)
+                    {
+                        float a0 = MathF.PI * (1.08f + seg * 0.082f);
+                        float a1 = MathF.PI * (1.08f + (seg + 1) * 0.082f);
+                        float x0 = cx + MathF.Cos(a0) * rBand, y0 = cy + MathF.Sin(a0) * rBand * 0.68f;
+                        float x1 = cx + MathF.Cos(a1) * rBand, y1 = cy + MathF.Sin(a1) * rBand * 0.68f;
+                        if (!w.IsPointInWindow((x0 + x1) * 0.5f / s, (y0 + y1) * 0.5f / s, 12f))
+                            Line(buf, bw, bh, x0, y0, x1, y1, 4.8f * s, bands[bi].r, bands[bi].g, bands[bi].b, 0.11f);
+                    }
+                }
+            }
         }
 
-        // Crescent moon on night scenes
-        if (eff is SceneKind.Stars or SceneKind.Fireflies or SceneKind.Aurora)
+        // Crescent moon on night scenes (shifted gently left if Sun is also mixed)
+        if (w.HasWeather(SceneKind.Stars) || w.HasWeather(SceneKind.Fireflies) || w.HasWeather(SceneKind.Aurora))
         {
-            float mx = bw * 0.86f, my = 86f * s, mr = 24f * s;
+            float mx = bw * (w.HasWeather(SceneKind.Sun) ? 0.72f : 0.86f), my = 86f * s, mr = 24f * s;
             if (!w.IsPointInWindow(mx / s, my / s, 28f))
             {
                 Glow(buf, bw, bh, mx, my, mr * 3.2f, 0.24f, 0.96f, 0.94f, 0.78f);
@@ -4988,18 +5361,20 @@ unsafe static class Render
         }
 
         // Soft shaded volumetric drifting clouds in Rain / Storm / Snow / Wind
-        if (eff is SceneKind.Rain or SceneKind.Storm or SceneKind.Snow or SceneKind.Wind)
+        if (w.HasWeather(SceneKind.Rain) || w.HasWeather(SceneKind.Storm) || w.HasWeather(SceneKind.Snow) || w.HasWeather(SceneKind.Wind))
         {
-            bool storm = eff == SceneKind.Storm, rain = eff == SceneKind.Rain;
+            bool storm = w.HasWeather(SceneKind.Storm), rain = w.HasWeather(SceneKind.Rain);
+            bool wind = w.HasWeather(SceneKind.Wind), sunMix = w.HasWeather(SceneKind.Sun);
             float flashBoost = storm ? w.StormFlash * 0.42f : 0f;
-            float rTop = (storm ? 0.34f : (rain ? 0.54f : 0.94f)) + flashBoost * 0.55f;
-            float gTop = (storm ? 0.39f : (rain ? 0.60f : 0.96f)) + flashBoost * 0.65f;
+            float warmRim = sunMix ? 0.14f : 0f;
+            float rTop = (storm ? 0.34f : (rain ? 0.54f : 0.94f)) + flashBoost * 0.55f + warmRim;
+            float gTop = (storm ? 0.39f : (rain ? 0.60f : 0.96f)) + flashBoost * 0.65f + warmRim * 0.72f;
             float bTop = (storm ? 0.48f : (rain ? 0.70f : 1.00f)) + flashBoost * 0.80f;
-            float rBot = (storm ? 0.16f : (rain ? 0.28f : 0.64f)) + flashBoost * 0.30f;
-            float gBot = (storm ? 0.20f : (rain ? 0.33f : 0.70f)) + flashBoost * 0.35f;
+            float rBot = (storm ? 0.16f : (rain ? 0.28f : 0.64f)) + flashBoost * 0.30f + warmRim * 0.35f;
+            float gBot = (storm ? 0.20f : (rain ? 0.33f : 0.70f)) + flashBoost * 0.35f + warmRim * 0.20f;
             float bBot = (storm ? 0.27f : (rain ? 0.42f : 0.80f)) + flashBoost * 0.45f;
             float ca = storm ? 0.52f : (rain ? 0.40f : 0.32f);
-            float windMul = eff == SceneKind.Wind ? 2.1f : 1.0f;
+            float windMul = wind && storm ? 2.45f : (wind ? 2.1f : (storm ? 1.45f : 1.0f));
 
             for (int c = 0; c < 5; c++)
             {
@@ -5015,7 +5390,7 @@ unsafe static class Render
         }
 
         // Santa sleigh silhouette in Snow
-        if (eff == SceneKind.Snow && w.SleighX > -95f && w.SleighX < w.W + 120f)
+        if (w.HasWeather(SceneKind.Snow) && w.SleighX > -95f && w.SleighX < w.W + 120f)
         {
             float sx = w.SleighX * s, sy = (92f + 12f * MathF.Sin(w.Time * 2.1f)) * s;
             if (!w.IsPointInWindow(sx / s, sy / s, 26f))
@@ -5120,6 +5495,7 @@ unsafe static class Render
     static void DrawBuddies(uint* buf, int bw, int bh, SnowWorld w, float s, bool flying)
     {
         var eff = w.EffectiveScene;
+        int mixMask = w.MixMode ? w.MixMask : (eff != SceneKind.Off ? (1 << (int)eff) : 0);
         for (int i = 0; i < w.Buddies.Count; i++)
         {
             var b = w.Buddies[i];
@@ -5139,7 +5515,7 @@ unsafe static class Render
             bool perched = b.Kind == CompanionKind.Bird && b.WaitTimer > 0 && b.SurfaceId != -1;
             DrawCompanion(buf, bw, bh, b.Kind, b.Variant, b.Dir, b.Phase, b.WaitTimer, b.SlideTimer, perched,
                           b.R, b.G, b.B, b.AccentR, b.AccentG, b.AccentB, eff, w.Time, s, b.X * s, (b.Y - b.JumpY) * s, w.BuddyHatsOn,
-                          b.LookUpTimer > 0f, b.ActionTimer > 0f);
+                          b.LookUpTimer > 0f, b.ActionTimer > 0f, mixMask);
             clipCount = 0;
         }
     }
@@ -5147,16 +5523,17 @@ unsafe static class Render
     public static void DrawCompanion(uint* buf, int bw, int bh, CompanionKind kind, int variant, int d, float phase,
                                      float waitTimer, float slideTimer, bool perched, float r, float g, float bl,
                                      float ar, float ag, float ab, SceneKind eff, float t, float s, float cx, float cy,
-                                     bool hatOn = false, bool lookUp = false, bool actionOn = false)
+                                     bool hatOn = false, bool lookUp = false, bool actionOn = false, int mixMask = 0)
     {
+        bool Has(SceneKind sk) => mixMask != 0 ? (mixMask & (1 << (int)sk)) != 0 : eff == sk;
         bool moving = waitTimer <= 0f;
         float stride = moving ? MathF.Sin(phase) : 0f;
         float bob = moving ? MathF.Abs(MathF.Sin(phase)) * 1.6f * s : 0f;
-        bool rainy = eff is SceneKind.Rain or SceneKind.Storm;
-        bool snowy = eff == SceneKind.Snow;
-        bool sunny = eff == SceneKind.Sun;
-        bool windy = eff == SceneKind.Wind;
-        bool night = eff is SceneKind.Stars or SceneKind.Fireflies;
+        bool rainy = Has(SceneKind.Rain) || Has(SceneKind.Storm);
+        bool snowy = Has(SceneKind.Snow);
+        bool sunny = Has(SceneKind.Sun);
+        bool windy = Has(SceneKind.Wind);
+        bool night = Has(SceneKind.Stars) || Has(SceneKind.Fireflies);
 
         switch (kind)
         {
@@ -5225,8 +5602,16 @@ unsafe static class Render
                               MathF.Min(1f, r + 0.15f), MathF.Min(1f, g + 0.15f), MathF.Min(1f, bl + 0.15f));
                     Line(buf, bw, bh, hx - 5.5f * s, topY + 4.4f * s, hx, topY - 0.8f * s, 0.8f * s, 0.96f, 0.98f, 1.0f, 0.45f);
                     Line(buf, bw, bh, hx + 5.5f * s, topY + 4.4f * s, hx, topY - 0.8f * s, 0.8f * s, 0.96f, 0.98f, 1.0f, 0.45f);
+                    if (actionOn && lookUp && Has(SceneKind.Fireworks))
+                    {
+                        float sx = cx - d * 6.2f * s, sy = cy - 18.8f * s;
+                        Line(buf, bw, bh, cx - d * 1.2f * s, cy - 15.0f * s, sx, sy, 1.4f * s, cr, cg, cb);
+                        float sp = 0.7f + 0.3f * MathF.Sin(t * 24f);
+                        Glow(buf, bw, bh, sx, sy, 8.8f * s * sp, 0.86f, 1.0f, 0.82f, 0.28f);
+                        Circle(buf, bw, bh, sx, sy, 1.8f * s, 1.0f, 0.96f, 0.82f);
+                    }
                 }
-                else if (actionOn && eff == SceneKind.Fireworks)
+                else if (actionOn && lookUp && Has(SceneKind.Fireworks))
                 {
                     float sx = cx + d * 7.2f * s, sy = cy - 19.5f * s;
                     Line(buf, bw, bh, cx + d * 1.5f * s, cy - 15.0f * s, sx, sy, 1.5f * s, cr, cg, cb);
@@ -5234,7 +5619,7 @@ unsafe static class Render
                     Glow(buf, bw, bh, sx, sy, 9.5f * s * sp, 0.86f, 1.0f, 0.82f, 0.28f);
                     Circle(buf, bw, bh, sx, sy, 1.9f * s, 1.0f, 0.96f, 0.82f);
                 }
-                else if (night || eff == SceneKind.Aurora)
+                else if (night || Has(SceneKind.Aurora))
                 {
                     float lx = cx + d * 6.8f * s, ly = cy - (lookUp ? 19.2f : 11.2f) * s - bob * 0.5f;
                     Line(buf, bw, bh, cx + d * 1.5f * s, cy - 15.0f * s - bob * 0.5f, lx, ly - 3.2f * s, 1.5f * s, cr, cg, cb);
@@ -5302,7 +5687,7 @@ unsafe static class Render
             }
             case CompanionKind.Bird:
             {
-                bool owl = eff == SceneKind.Stars;
+                bool owl = Has(SceneKind.Stars);
                 float flap = perched ? 1.5f * s : MathF.Sin(phase) * 6.8f * s;
                 float br = owl ? 0.56f : r, bg2 = owl ? 0.44f : g, bb = owl ? 0.34f : bl;
                 float by = perched ? cy - 4.5f * s : cy;
@@ -6180,6 +6565,9 @@ static unsafe class Program
         InitWallpaperState();
         int savedVeh = SettingInt("vehicle", 0);
         int savedScene = SettingInt("scene", (int)SceneKind.Snow);
+        bool savedMixMode = Setting("mixMode");
+        int savedMixMask = SettingInt("mixMask", 0);
+        int savedMixPrimary = SettingInt("mixPrimary", (int)SceneKind.Snow);
         int savedLook = SettingInt("winLook", 0);
         int savedTrail = SettingInt("trail", 2);
         int savedLayer = SettingInt("layerWidth", 1);
@@ -6218,6 +6606,22 @@ static unsafe class Program
         };
         if (Enum.IsDefined(typeof(VehicleKind), savedVeh)) world.Crane.Kind = (VehicleKind)savedVeh;
         if (Enum.IsDefined(typeof(SceneKind), savedScene)) world.SetScene((SceneKind)savedScene);
+        if (savedMixMode)
+        {
+            int cleanMask = savedMixMask & SnowWorld.AllMixBits;
+            var pm = Enum.IsDefined(typeof(SceneKind), savedMixPrimary) && SnowWorld.IsMixable((SceneKind)savedMixPrimary)
+                ? (SceneKind)savedMixPrimary
+                : (SnowWorld.IsMixable(world.Scene) ? world.Scene : SceneKind.Snow);
+            if (cleanMask == 0) cleanMask = 1 << (int)pm;
+            if ((cleanMask & (1 << (int)pm)) == 0)
+            {
+                foreach (var k in SnowWorld.MixableScenes) if ((cleanMask & (1 << (int)k)) != 0) { pm = k; break; }
+            }
+            world.MixMode = true;
+            world.MixMask = cleanMask;
+            world.PrimaryMixScene = pm;
+            world.Scene = pm;
+        }
         if (Enum.IsDefined(typeof(WindowLook), savedLook)) world.WinLook = (WindowLook)savedLook;
         world.SetLayerLevel(savedLayer);
         SyncSceneWallpaper(force: true);
@@ -6836,10 +7240,22 @@ static unsafe class Program
         catch { /* not being able to remember a setting is not worth crashing over */ }
     }
 
+    static void SaveSceneAndMixSettings()
+    {
+        settings["scene"] = ((int)world.Scene).ToString();
+        settings["mixMode"] = world.MixMode ? "1" : "0";
+        settings["mixMask"] = world.MixMask.ToString();
+        settings["mixPrimary"] = ((int)world.PrimaryMixScene).ToString();
+        FlushSettings();
+    }
+
     static void SaveAllCurrentSettings(string notice = null)
     {
         int dimIdx = world.DimmerStrength <= 0.25f ? 0 : (world.DimmerStrength >= 0.45f ? 2 : 1);
         settings["scene"] = ((int)world.Scene).ToString();
+        settings["mixMode"] = world.MixMode ? "1" : "0";
+        settings["mixMask"] = world.MixMask.ToString();
+        settings["mixPrimary"] = ((int)world.PrimaryMixScene).ToString();
         settings["winLook"] = ((int)world.WinLook).ToString();
         settings["fairyLights"] = world.LightsOn ? "1" : "0";
         settings["skyEffects"] = world.SkyEffectsOn ? "1" : "0";
@@ -6883,6 +7299,9 @@ static unsafe class Program
     static void ApplyBestDefaults()
     {
         if (paused) paused = false;
+        world.MixMode = false;
+        world.MixMask = 0;
+        world.PrimaryMixScene = SceneKind.Snow;
         world.SetScene(SceneKind.Snow);
         world.WinLook = WindowLook.Frost;
         world.LightsOn = true;
@@ -7327,7 +7746,9 @@ static unsafe class Program
                 int row = i / 5, col = i % 5;
                 float x = 12f + col * (cw + gap), y = 46f + row * (ch + gap);
                 var (sk, nm) = scenes[i];
-                bool act = world.Scene == sk;
+                bool act = world.MixMode
+                    ? (SnowWorld.IsMixable(sk) && world.HasWeather(sk))
+                    : world.Scene == sk;
                 string id = $"sc_{i}";
                 DrawCard(b, x, y, cw, ch, 9, act, id);
                 DrawSceneIcon(b, sk, x + cw * 0.5f, y + 20f, act);
@@ -7335,15 +7756,27 @@ static unsafe class Program
                 popHits.Add((x, y, cw, ch, id, () =>
                 {
                     world.SetScene(sk);
-                    SaveSettingRaw("scene", ((int)sk).ToString());
+                    SaveSceneAndMixSettings();
+                    SyncSceneWallpaper(force: true);
+                    CozySound.Sync(soundOn && !paused && !fsPaused, world.EffectiveScene);
                 }));
             }
 
-            AddText(12f, 218f, PopLogicalW - 24f, 16f,
-                    world.Scene == SceneKind.Off ? "Only extras like fairy lights or the dimmer" : $"Active: {world.EffectiveScene}  •  Sky & window effects",
-                    GdiColor(150, 152, 170), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            AddText(12f, 216f, 228f, 20f,
+                    world.MixMode
+                        ? world.MixSummary
+                        : (world.Scene == SceneKind.Off ? "Only extras like fairy lights or dimmer" : $"Active: {world.EffectiveScene}  •  Sky & window fx"),
+                    world.MixMode ? GdiColor(186, 174, 255) : GdiColor(150, 152, 170), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-            DrawToggleRow(b, 12f, 238f, PopLogicalW - 24f, 34f, "fairy", "Fairy Lights", world.LightsOn,
+            DrawMiniToggle(b, 246f, 216f, PopLogicalW - 258f, 20f, "mix_mode", "Mix Weathers", world.MixMode, () =>
+            {
+                world.ToggleMixMode();
+                SaveSceneAndMixSettings();
+                SyncSceneWallpaper(force: true);
+                CozySound.Sync(soundOn && !paused && !fsPaused, world.EffectiveScene);
+            });
+
+            DrawToggleRow(b, 12f, 239f, PopLogicalW - 24f, 33f, "fairy", "Fairy Lights", world.LightsOn,
                 () =>
                 {
                     float lx = 29f * scale, ly = 255f * scale;
