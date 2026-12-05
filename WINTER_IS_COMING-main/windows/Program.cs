@@ -153,18 +153,19 @@ sealed class Pile
     {
         float sc = Math.Clamp(layerScale, 0.30f, 3.50f);
         MaxH = BaseMaxH * sc;
-        WaterMaxH = MathF.Min(BaseMaxH * 0.62f, 10.5f) * sc;
+        WaterMaxH = MathF.Min(BaseMaxH * 0.44f, 7.2f) * sc;
         float leafMaxH = MathF.Min(BaseMaxH * 0.65f, 11.5f) * sc;
         AmbMaxH = MathF.Min(BaseMaxH * 0.54f, 8.8f) * sc;
         int n = H.Length;
+        float waterEdgeSpan = MathF.Max(6f, MathF.Min(12f, WaterMaxH * 1.2f));
         for (int i = 0; i < n; i++)
         {
             float edgeDist = MathF.Min(i + 0.5f, n - i - 0.5f) * Cfg.ColW;
             float t = MathF.Min(1, edgeDist / (MaxH * 2.2f));
             Caps[i] = MaxH * MathF.Sqrt(t);   // taper at both ends so it looks rounded
             if (H[i] > Caps[i]) { H[i] = Caps[i]; Dirty = true; }
-            float wt = MathF.Min(1, edgeDist / (WaterMaxH * 2.6f));
-            WaterCaps[i] = WaterMaxH * MathF.Sqrt(wt);
+            float wt = MathF.Min(1f, edgeDist / waterEdgeSpan);
+            WaterCaps[i] = WaterMaxH * (0.78f + 0.22f * MathF.Sqrt(wt));
             if (W[i] > WaterCaps[i]) { W[i] = WaterCaps[i]; WaterDirty = true; }
             float lt = MathF.Min(1, edgeDist / (leafMaxH * 2.5f));
             LeafCaps[i] = leafMaxH * MathF.Sqrt(lt);
@@ -246,7 +247,7 @@ sealed class Pile
         int steps = Math.Clamp((int)MathF.Round(dt * 360f), 2, 12);
         bool moved = false;
         int last = Count - 2;
-        float windBias = Math.Clamp(windForce * 0.0042f, -0.045f, 0.045f);
+        float windBias = Math.Clamp(windForce * 0.0028f, -0.025f, 0.025f);
         for (int s = 0; s < steps; s++)
         {
             bool fwd = (s & 1) == 0;
@@ -258,8 +259,8 @@ sealed class Pile
                 float avgW = (W[i] + W[i + 1]) * 0.5f;
                 float shear = avgW > 0.15f ? windBias * MathF.Min(1f, avgW * 0.6f) : 0f;
                 float d = (W[i] - W[i + 1]) + shear;
-                float v = Wv[i] * 0.82f + d * 0.26f;
-                float m = v * 0.42f + d * 0.20f;
+                float v = Wv[i] * 0.80f + d * 0.28f;
+                float m = v * 0.44f + d * 0.24f;
                 if (m > 0f)
                 {
                     float room = MathF.Max(0f, WaterCaps[i + 1] - W[i + 1]);
@@ -2065,13 +2066,13 @@ sealed class SnowWorld
         {
             var p = kv.Value;
             p.RelaxWater(dt, wNormFlow);
-            if (overflowBudget > 0 && p.Count >= 4 && Flakes.Count < ParticleCap)
+            if (!p.HangDown && overflowBudget > 0 && p.Count >= 4 && Flakes.Count < ParticleCap)
             {
                 int[] edgeCols = { 0, 1, p.Count - 2, p.Count - 1 };
                 foreach (int ec in edgeCols)
                 {
                     if (overflowBudget <= 0) break;
-                    if (!p.Occ[ec] && p.WaterCaps[ec] > 0.35f && p.W[ec] >= p.WaterCaps[ec] * 0.84f && Rnd.F(0, 1) < 0.22f)
+                    if (!p.Occ[ec] && p.WaterCaps[ec] > 0.35f && p.W[ec] >= p.WaterCaps[ec] * 0.94f && Rnd.F(0, 1) < 0.20f)
                     {
                         float drain = MathF.Min(p.W[ec], 0.42f);
                         p.W[ec] -= drain;
@@ -2418,7 +2419,7 @@ sealed class SnowWorld
             float dripProb = (hasStorm ? 0.44f : 0.25f) * (hasWind ? 1.30f : 1.0f) * (tier == 2 ? 1.4f : (tier == 0 ? 0.65f : 1f));
             foreach (var w in Order)
             {
-                if (!Piles.TryGetValue(w.Id, out var wp) || wp.Count < 8 || wp.WaterTotal < 1.8f) continue;
+                if (!Piles.TryGetValue(w.Id, out var wp) || wp.HangDown || wp.Count < 8 || wp.WaterTotal < 1.8f) continue;
                 if (Rnd.F(0, 1) > dripProb) continue;
                 bool right = Rnd.F(0, 1) < 0.5f;
                 int cEdge = right ? Math.Max(0, wp.Count - (int)Rnd.F(1, 5)) : Math.Min(wp.Count - 1, (int)Rnd.F(1, 5));
@@ -4687,7 +4688,7 @@ unsafe static class Render
 
             if (wh >= 0.09f * s && wh > h)
             {
-                // Natural crystal-clear translucent water film so underlying wallpaper / windows show right through
+                // Translucent light-blue water film so underlying wallpaper / windows show cleanly through
                 float ampScale = Math.Clamp((wh - 0.30f * s) / (3.0f * s), 0f, 1f);
                 float waveRipple = (MathF.Sin(px * 0.055f - t * 4.5f) * 0.42f + MathF.Sin(px * 0.13f + t * 6.8f) * 0.20f) * s;
                 float effWh = MathF.Max(0.14f * s, wh + (hang ? -waveRipple : waveRipple) * ampScale);
@@ -4698,10 +4699,10 @@ unsafe static class Render
                 for (int y = Math.Max(0, (int)MathF.Floor(shStart)); y < Math.Min(bh, (int)MathF.Ceiling(shEnd)); y++)
                 {
                     float cov = Math.Clamp(MathF.Min(y + 1f - shStart, shEnd - y), 0f, 1f);
-                    Blend(buf + (long)y * bw + px, 0.20f * cov, 0.14f, 0.16f, 0.19f);
+                    Blend(buf + (long)y * bw + px, 0.22f * cov, 0.14f, 0.24f, 0.38f);
                 }
                 float crestSpan = MathF.Min(1.20f * s, MathF.Max(0.42f * s, effWh * 0.30f));
-                float depthAlpha = Math.Clamp(0.14f + wh / (28f * s), 0.14f, 0.30f);
+                float depthAlpha = Math.Clamp(0.18f + wh / (22f * s), 0.18f, 0.36f);
                 for (int y = wy0; y <= wy1; y++)
                 {
                     float cov = Math.Clamp(MathF.Min(y + 1f - wMinF, wMaxF - y), 0f, 1f);
@@ -4709,18 +4710,18 @@ unsafe static class Render
                     bool isCrest = hang ? (y + 0.5f >= wMaxF - crestSpan) : (y + 0.5f <= wMinF + crestSpan);
                     if (isCrest)
                     {
-                        float wcr = MathF.Min(1f, (warmSun ? 0.98f : 0.96f) + stormFlash * 0.04f);
-                        float wcg = MathF.Min(1f, (warmSun ? 0.95f : 0.98f) + stormFlash * 0.02f);
+                        float wcr = MathF.Min(1f, (warmSun ? 0.96f : 0.84f) + stormFlash * 0.12f);
+                        float wcg = MathF.Min(1f, (warmSun ? 0.95f : 0.94f) + stormFlash * 0.05f);
                         float wcb = warmSun ? 0.90f : 1.0f;
-                        Blend(buf + (long)y * bw + px, (0.36f + 0.18f * shimmer) * cov, wcr, wcg, wcb);
+                        Blend(buf + (long)y * bw + px, (0.44f + 0.18f * shimmer) * cov, wcr, wcg, wcb);
                     }
                     else
                     {
                         float caustic = 0.5f + 0.5f * MathF.Sin(px * 0.11f - t * 6.0f + dFrac * 2.4f);
-                        float lum = 0.84f - 0.14f * dFrac + caustic * 0.10f + stormFlash * 0.10f;
-                        float wr = MathF.Min(1f, warmSun ? lum + 0.05f : lum);
-                        float wg = MathF.Min(1f, warmSun ? lum + 0.03f : lum + 0.01f);
-                        float wb = Math.Clamp(warmSun ? lum - 0.04f : lum + 0.03f, 0f, 1f);
+                        float lum = 0.72f - 0.14f * dFrac + caustic * 0.10f + stormFlash * 0.10f;
+                        float wr = Math.Clamp(warmSun ? lum - 0.10f : lum - 0.24f, 0f, 1f);
+                        float wg = Math.Clamp(lum + 0.04f, 0f, 1f);
+                        float wb = Math.Clamp(lum + 0.22f, 0f, 1f);
                         Blend(buf + (long)y * bw + px, depthAlpha * cov, wr, wg, wb);
                     }
                 }
@@ -4759,8 +4760,8 @@ unsafe static class Render
                 {
                     float cov = Math.Clamp(MathF.Min(y + 1f - slMinF, slMaxF - y), 0f, 1f);
                     bool crest = hang ? (y >= ySBot - (int)MathF.Ceiling(1.0f * s)) : (y <= ySTop + (int)MathF.Ceiling(1.0f * s));
-                    if (crest) Blend(buf + (long)y * bw + px, (0.38f + 0.16f * shimmer) * cov, 0.95f, 0.97f, 0.99f);
-                    else Blend(buf + (long)y * bw + px, 0.20f * cov, 0.86f, 0.90f, 0.94f);
+                    if (crest) Blend(buf + (long)y * bw + px, (0.44f + 0.18f * shimmer) * cov, 0.82f, 0.93f, 1.0f);
+                    else Blend(buf + (long)y * bw + px, 0.24f * cov, 0.54f, 0.80f, 0.96f);
                 }
             }
 
