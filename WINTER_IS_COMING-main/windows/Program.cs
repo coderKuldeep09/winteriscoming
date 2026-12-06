@@ -703,7 +703,21 @@ sealed class SnowWorld
     float nextFlashAt = 1.8f, stormBurstUntil, lastTrailX = float.NaN, lastTrailY = float.NaN, prevSweepX = float.NaN, prevSweepY = float.NaN;
     bool inStormBurst;
     public bool CraneOn = true;
+    public bool VehicleAuto = true;
+    public VehicleKind ManualVehicleKind = VehicleKind.Bulldozer;
     public readonly SnowCrane Crane = new();
+
+    public VehicleKind? AutoVehicleKindForWeather()
+    {
+        if (HasWeather(SceneKind.Storm)) return VehicleKind.FireTruck;
+        if (HasWeather(SceneKind.Snow)) return VehicleKind.Bulldozer;
+        if (HasWeather(SceneKind.Leaves)) return VehicleKind.Tractor;
+        if (HasWeather(SceneKind.Rain)) return VehicleKind.PoliceCar;
+        if (HasWeather(SceneKind.Confetti)) return VehicleKind.SportsCar;
+        return null;
+    }
+
+    public bool EffectiveCraneOn => CraneOn && (!VehicleAuto || AutoVehicleKindForWeather().HasValue);
     public bool CraneDragging;
     float craneDragOx, craneDragOy, craneDragVx, craneDragVy;
     Snowball activeBall, dragBall;
@@ -2098,7 +2112,17 @@ sealed class SnowWorld
         StepBalls(dt);
         StepToyBall(dt, mx, my);
         if (CraneDragging) StepCraneDrag(dt, mx, my);
-        else if (CraneOn) StepCrane(dt);
+        else
+        {
+            if (VehicleAuto)
+            {
+                var autoK = AutoVehicleKindForWeather();
+                if (autoK.HasValue) Crane.Kind = autoK.Value;
+                else { Crane.SurfaceId = -1; Crane.State = CraneState.Patrol; Crane.BladeSnow = 0f; }
+            }
+            else Crane.Kind = ManualVehicleKind;
+            if (EffectiveCraneOn) StepCrane(dt);
+        }
         if (dragBuddy != null) StepBuddyDrag(dt, mx, my);
         StepBuddies(dt);
         StepEmotesAndFootprints(dt);
@@ -2876,7 +2900,7 @@ sealed class SnowWorld
 
     bool HitCrane(float mx, float my)
     {
-        if (!CraneOn || (Crane.SurfaceId == -1 && Crane.State == CraneState.Patrol)) return false;
+        if (!EffectiveCraneOn || (Crane.SurfaceId == -1 && Crane.State == CraneState.Patrol)) return false;
         if (mx < Crane.X - 28 || mx > Crane.X + 28 || my < Crane.Y - 32 || my > Crane.Y + 4) return false;
         if (Crane.SurfaceOrderIndex > 0 && IsPointOccluded(mx, my, Crane.SurfaceOrderIndex)) return false;
         return true;
@@ -3546,7 +3570,8 @@ sealed class SnowWorld
                 {
                     p.A[c] = 0;
                     p.AmbDirty = true;
-                    if (snowSpawned < maxS && p.AmbKind != SceneKind.Off)
+                    // Avoid spawning dense bubble clusters ahead of the vehicle blade; dissolve foam cleanly instead
+                    if (p.AmbKind != SceneKind.Bubbles && snowSpawned < maxS && p.AmbKind != SceneKind.Off)
                     {
                         SpawnCascadeAmbient(newBlade + Crane.Dir * 2f, p.TopY - 3f, Crane.Dir * Rnd.F(45, 100), -Rnd.F(20, 55), p.AmbKind, surfaceId);
                         snowSpawned++;
@@ -5557,7 +5582,7 @@ unsafe static class Render
         drawOrder.Sort((a, b) => a.Dragging != b.Dragging ? (a.Dragging ? 1 : -1) : b.Y.CompareTo(a.Y));
         foreach (var b in drawOrder) Ball(buf, bw, bh, b, s);
         if (w.ToyBallOn) DrawToyBall(buf, bw, bh, w, s);
-        if (w.CraneOn) Crane(buf, bw, bh, w, s);
+        if (w.EffectiveCraneOn) Crane(buf, bw, bh, w, s);
         if (w.BuddiesOn) DrawBuddies(buf, bw, bh, w, s, flying: false);
         DrawShots(buf, bw, bh, w, s);
         if (w.BuddyEmotesOn) DrawEmotes(buf, bw, bh, w, s);
@@ -7102,6 +7127,7 @@ static unsafe class Program
         {
             LightsOn = Setting("fairyLights"),
             CraneOn = SettingDefaultTrue("snowCrane"),
+            VehicleAuto = SettingDefaultTrue("vehicleAuto"),
             BuddiesOn = SettingDefaultTrue("buddiesOn"),
             BuddiesAuto = SettingDefaultTrue("buddiesAuto"),
             BuddyCount = Math.Clamp(savedBuddyCount, 0, 10),
@@ -7125,7 +7151,11 @@ static unsafe class Program
             DimmerOn = Setting("dimmer"),
             DimmerStrength = savedDim == 0 ? 0.20f : (savedDim == 2 ? 0.55f : 0.35f),
         };
-        if (Enum.IsDefined(typeof(VehicleKind), savedVeh)) world.Crane.Kind = (VehicleKind)savedVeh;
+        if (Enum.IsDefined(typeof(VehicleKind), savedVeh))
+        {
+            world.ManualVehicleKind = (VehicleKind)savedVeh;
+            world.Crane.Kind = (VehicleKind)savedVeh;
+        }
         if (Enum.IsDefined(typeof(SceneKind), savedScene)) world.SetScene((SceneKind)savedScene);
         if (savedMixMode)
         {
@@ -7842,6 +7872,7 @@ static unsafe class Program
         settings["layerScale"] = world.CustomLayerScale.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
         settings["sweepSplash"] = world.SplashLevel.ToString();
         settings["snowCrane"] = world.CraneOn ? "1" : "0";
+        settings["vehicleAuto"] = world.VehicleAuto ? "1" : "0";
         settings["vehicle"] = ((int)world.Crane.Kind).ToString();
         settings["rampJump"] = world.RampJumpOn ? "1" : "0";
         settings["buddiesOn"] = world.BuddiesOn ? "1" : "0";
@@ -7890,7 +7921,9 @@ static unsafe class Program
         world.SetLayerLevel(1);         // Normal balanced snow/water depth
         world.SplashLevel = 2;          // Normal splash
         world.SetCraneEnabled(true);
-        world.Crane.Kind = VehicleKind.PickupTruck;
+        world.VehicleAuto = true;
+        world.ManualVehicleKind = VehicleKind.PickupTruck;
+        world.Crane.Kind = VehicleKind.Bulldozer;
         world.RampJumpOn = true;
         world.BuddiesOn = true;
         world.BuddiesAuto = true;
@@ -8902,18 +8935,31 @@ static unsafe class Program
         else if (activeTab == 2) // Vehicles
         {
             float mw2 = (innerW - 8f) / 2f;
-            DrawMiniToggle(b, pad, 52f, mw2, 38f, "veh_on", "Snow Vehicle", world.CraneOn, () =>
+            DrawMiniToggle(b, pad, 50f, mw2, 34f, "veh_on", "Snow Vehicle", world.CraneOn, () =>
             {
                 world.SetCraneEnabled(!world.CraneOn);
                 SaveSetting("snowCrane", world.CraneOn);
             });
-            DrawMiniToggle(b, pad + mw2 + 8f, 52f, mw2, 38f, "ramp_on", "Snow Ramp Jump", world.RampJumpOn, () =>
+            DrawMiniToggle(b, pad + mw2 + 8f, 50f, mw2, 34f, "ramp_on", "Snow Ramp Jump", world.RampJumpOn, () =>
             {
                 world.RampJumpOn = !world.RampJumpOn;
                 SaveSetting("rampJump", world.RampJumpOn);
             });
 
-            AddText(pad, 102f, innerW, 15f, "CHOOSE VEHICLE", GdiColor(184, 188, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawSegmented(b, pad, 90f, innerW, 28f, "veh_auto", new[] { "Auto (Weather)", "Manual Select" }, world.VehicleAuto ? 0 : 1, idx =>
+            {
+                world.VehicleAuto = idx == 0;
+                SaveSetting("vehicleAuto", world.VehicleAuto);
+                if (!world.CraneOn) { world.SetCraneEnabled(true); SaveSetting("snowCrane", true); }
+                if (!world.VehicleAuto) world.Crane.Kind = world.ManualVehicleKind;
+            });
+
+            var autoVeh = world.AutoVehicleKindForWeather();
+            string vehHeader = !world.CraneOn ? "CHOOSE VEHICLE (CURRENTLY OFF)"
+                : (world.VehicleAuto
+                    ? (autoVeh.HasValue ? $"AUTO ACTIVE: {autoVeh.Value} (TAP TO PICK MANUAL)" : "AUTO PARKED (NOT NEEDED IN THIS WEATHER)")
+                    : "MANUAL SELECT (ACTIVE IN ALL WEATHERS)");
+            AddText(pad, 125f, innerW, 14f, vehHeader, GdiColor(184, 188, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
             (VehicleKind kind, string label, (float r, float g, float bl) col)[] vehs =
             {
@@ -8927,17 +8973,17 @@ static unsafe class Program
                 (VehicleKind.CyberTruck, "Cybertruck", (0.74f, 0.78f, 0.85f)),
                 (VehicleKind.FormulaCar, "F1 Racer", (0.06f, 0.74f, 0.88f)),
             };
-            float vgapX = 8f, vgapY = 8f, vw = (innerW - vgapX * 2f) / 3f, vh = 66f;
+            float vgapX = 8f, vgapY = 7f, vw = (innerW - vgapX * 2f) / 3f, vh = 64f;
             for (int i = 0; i < vehs.Length; i++)
             {
                 int row = i / 3, col = i % 3;
-                float x = pad + col * (vw + vgapX), y = 122f + row * (vh + vgapY);
+                float x = pad + col * (vw + vgapX), y = 144f + row * (vh + vgapY);
                 var (vk, nm, cc) = vehs[i];
-                bool act = world.Crane.Kind == vk;
+                bool act = world.EffectiveCraneOn && world.Crane.Kind == vk;
                 string id = $"veh_{i}";
                 DrawCard(b, x, y, vw, vh, 10, act, id);
 
-                float mx = (x + vw * 0.5f) * scale, my = (y + 23f) * scale;
+                float mx = (x + vw * 0.5f) * scale, my = (y + 22f) * scale;
                 float bodyR = vk == VehicleKind.PoliceCar ? 0.14f : cc.r;
                 float bodyG = vk == VehicleKind.PoliceCar ? 0.16f : cc.g;
                 float bodyB = vk == VehicleKind.PoliceCar ? 0.22f : cc.bl;
@@ -8959,25 +9005,31 @@ static unsafe class Program
                 Render.Circle(b, popW, popH, mx - 7.0f * scale, my + 4.8f * scale, 2.9f * scale, 0.12f, 0.13f, 0.16f);
                 Render.Circle(b, popW, popH, mx + 7.0f * scale, my + 4.8f * scale, 2.9f * scale, 0.12f, 0.13f, 0.16f);
 
-                AddText(x, y + 38f, vw, 22f, nm, act ? GdiColor(255, 255, 255) : GdiColor(218, 222, 236), fontSmall);
+                AddText(x, y + 37f, vw, 22f, nm, act ? GdiColor(255, 255, 255) : GdiColor(218, 222, 236), fontSmall);
                 popHits.Add((x, y, vw, vh, id, () =>
                 {
+                    world.VehicleAuto = false;
+                    world.ManualVehicleKind = vk;
                     world.Crane.Kind = vk;
+                    SaveSetting("vehicleAuto", false);
                     SaveSettingRaw("vehicle", ((int)vk).ToString());
                     if (!world.CraneOn) { world.SetCraneEnabled(true); SaveSetting("snowCrane", true); }
                 }));
             }
 
-            DrawCard(b, pad, 352f, innerW, 40f, 10, false, "drop_v");
-            AddText(pad, 352f, innerW, 40f, "Re-drop Vehicle on Top Window", GdiColor(246, 248, 255), fontSemi);
-            popHits.Add((pad, 352f, innerW, 40f, "drop_v", () =>
+            DrawCard(b, pad, 362f, innerW, 38f, 10, false, "drop_v");
+            AddText(pad, 362f, innerW, 38f, "Re-drop Vehicle on Top Window", GdiColor(246, 248, 255), fontSemi);
+            popHits.Add((pad, 362f, innerW, 38f, "drop_v", () =>
             {
                 if (!world.CraneOn) { world.SetCraneEnabled(true); SaveSetting("snowCrane", true); }
                 world.Crane.SurfaceId = -1;
                 world.Crane.State = CraneState.Patrol;
             }));
 
-            AddText(pad, 404f, innerW, 40f, "Tip: Click & drag any vehicle right on your desktop\nand drop it onto any open app window!", GdiColor(170, 176, 200), fontSmall, DT_CENTER);
+            string autoTip = world.VehicleAuto
+                ? "Auto spawns Bulldozer (Snow), Fire Truck (Storm), Tractor (Leaves),\nPolice Car (Rain) & Sports Car (Confetti). Calm scenes stay clean!"
+                : "Manual Mode: Drag any vehicle on desktop & drop onto any window!";
+            AddText(pad, 412f, innerW, 44f, autoTip, GdiColor(170, 176, 200), fontSmall, DT_CENTER);
         }
         else if (activeTab == 3) // Buddies
         {
