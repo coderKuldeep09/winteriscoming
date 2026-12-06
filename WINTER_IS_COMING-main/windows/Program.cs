@@ -6952,14 +6952,31 @@ static unsafe class Program
     [DllImport("user32.dll")] static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFO lpmi);
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+    [DllImport("gdiplus.dll")] static extern int GdiplusStartup(out IntPtr token, ref GdiplusStartupInput input, IntPtr output);
+    [DllImport("gdiplus.dll")] static extern void GdiplusShutdown(IntPtr token);
+    [DllImport("gdiplus.dll", CharSet = CharSet.Unicode)] static extern int GdipCreateBitmapFromFile(string filename, out IntPtr bitmap);
+    [DllImport("gdiplus.dll")] static extern int GdipCreateBitmapFromScan0(int width, int height, int stride, int format, IntPtr scan0, out IntPtr bitmap);
+    [DllImport("gdiplus.dll")] static extern int GdipGetImageGraphicsContext(IntPtr image, out IntPtr graphics);
+    [DllImport("gdiplus.dll")] static extern int GdipGetImageWidth(IntPtr image, out uint width);
+    [DllImport("gdiplus.dll")] static extern int GdipGetImageHeight(IntPtr image, out uint height);
+    [DllImport("gdiplus.dll")] static extern int GdipSetInterpolationMode(IntPtr graphics, int mode);
+    [DllImport("gdiplus.dll")] static extern int GdipDrawImageRectRectI(IntPtr graphics, IntPtr image, int dstx, int dsty, int dstwidth, int dstheight, int srcx, int srcy, int srcwidth, int srcheight, int srcUnit, IntPtr imageAttributes, IntPtr callback, IntPtr callbackData);
+    [DllImport("gdiplus.dll")] static extern int GdipBitmapLockBits(IntPtr bitmap, ref GpRect rect, uint flags, int format, out BitmapData locked);
+    [DllImport("gdiplus.dll")] static extern int GdipBitmapUnlockBits(IntPtr bitmap, ref BitmapData locked);
+    [DllImport("gdiplus.dll")] static extern int GdipDeleteGraphics(IntPtr graphics);
+    [DllImport("gdiplus.dll")] static extern int GdipDisposeImage(IntPtr image);
+
+    [StructLayout(LayoutKind.Sequential)] struct GdiplusStartupInput { public uint GdiplusVersion; public IntPtr DebugEventCallback; public int SuppressBackgroundThread; public int SuppressExternalCodecs; }
+    [StructLayout(LayoutKind.Sequential)] struct GpRect { public int X, Y, Width, Height; }
+    [StructLayout(LayoutKind.Sequential)] struct BitmapData { public uint Width, Height; public int Stride; public int PixelFormat; public IntPtr Scan0; public IntPtr Reserved; }
 
     // --- state
     static WndProcFn wndProc;                 // kept alive so the GC doesn't collect the callback
     static EnumWindowsProc enumProc;
-    static IntPtr overlay, tray, popup, screenDC, memDC, dib, bits, trayIcon;
+    static IntPtr overlay, tray, popup, screenDC, memDC, dib, bits, trayIcon, gdipToken;
     static IntPtr popMemDC, popDib, popBits, fontNorm, fontSemi, fontSmall, fontHead;
     static int bw, bh, vx0, vy0, popW, popH;
-    const float PopLogicalW = 392, PopLogicalH = 492;
+    const float PopLogicalW = 416, PopLogicalH = 552;
     static int activeTab = 0;   // 0=Scene, 1=Effects, 2=Vehicles, 3=Buddies, 4=Focus
     static string hoverId = "";
     static string activeSlider = null;
@@ -6967,6 +6984,13 @@ static unsafe class Program
     static readonly List<(float x, float y, float w, float h, string id, Action act)> popHits = new();
     static readonly List<(string id, float x, float y, float w, float h, float curT, Action<float> onSlide)> popSliders = new();
     static readonly Dictionary<string, float> sliderVisPos = new();
+    static readonly Dictionary<string, uint[]> popWpCache = new();
+    struct PopParticle { public float X, Y, Vx, Vy, Sz, Phase, Alpha; public int Kind; }
+    static readonly PopParticle[] popBgParticles = new PopParticle[56];
+    static readonly float[] popCardHover = new float[15];
+    static bool popBgInit;
+    static SceneKind popVisTarget = SceneKind.Snow, popVisPrev = SceneKind.Snow;
+    static float popVisBlend = 1f, popHoverFade = 0f, popHoverFlash = 0f;
     static float popAnimDt = 1f / 60f;
     static readonly List<(RECT rc, string text, uint color, IntPtr font, uint fmt)> popTexts = new();
     static float scale = 1;                   // physical pixels per logical pixel (DPI / 96)
@@ -8001,6 +8025,12 @@ static unsafe class Program
 
     static void CreatePopupResources()
     {
+        if (gdipToken == IntPtr.Zero)
+        {
+            var gsi = new GdiplusStartupInput { GdiplusVersion = 1 };
+            try { GdiplusStartup(out gdipToken, ref gsi, IntPtr.Zero); } catch { }
+        }
+        popWpCache.Clear();
         if (popMemDC == IntPtr.Zero) popMemDC = CreateCompatibleDC(IntPtr.Zero);
         if (popDib != IntPtr.Zero) DeleteObject(popDib);
         var bmi = new BITMAPINFO
@@ -8111,24 +8141,32 @@ static unsafe class Program
             Left = (int)MathF.Round(x * scale), Top = (int)MathF.Round(y * scale),
             Right = (int)MathF.Round((x + w) * scale), Bottom = (int)MathF.Round((y + h) * scale)
         };
-        popTexts.Add((rc, text, gdiCol, font, fmt));
+        popTexts.Add((rc, text, gdiCol, font, fmt | 0x800u)); // always DT_NOPREFIX so '&' prints cleanly
     }
 
-    static void DrawCard(uint* b, float x, float y, float w, float h, float rad, bool active, string id)
+    static void DrawCard(uint* b, float x, float y, float w, float h, float rad, bool active, string id, float hoverGlow = 0f)
     {
         bool hov = hoverId == id;
+        float glowAmt = MathF.Max(hov ? 1f : 0f, hoverGlow);
         float cx = (x + w * 0.5f) * scale, cy = (y + h * 0.5f) * scale;
         float hw = w * 0.5f * scale, hh = h * 0.5f * scale, rr = rad * scale;
         if (active)
         {
-            Render.RoundRect(b, popW, popH, cx, cy, hw, hh, rr, 0, cx, cy, 0.48f, 0.40f, 0.96f);
+            Render.RoundRect(b, popW, popH, cx, cy, hw, hh, rr, 0, cx, cy,
+                             0.50f + 0.14f * glowAmt, 0.42f + 0.16f * glowAmt, 0.98f, 0.92f);
             Render.RoundRect(b, popW, popH, cx, cy, hw - 1.5f * scale, hh - 1.5f * scale, MathF.Max(1, rr - 1.5f * scale),
-                             0, cx, cy, 0.17f, 0.15f, 0.29f);
+                             0, cx, cy, 0.14f, 0.13f, 0.25f, 0.80f);
+        }
+        else if (glowAmt > 0.02f)
+        {
+            Render.RoundRect(b, popW, popH, cx, cy, hw, hh, rr, 0, cx, cy,
+                             0.38f, 0.56f, 0.96f, 0.60f * glowAmt);
+            Render.RoundRect(b, popW, popH, cx, cy, hw - 1.2f * scale, hh - 1.2f * scale, MathF.Max(1, rr - 1.2f * scale),
+                             0, cx, cy, 0.14f + 0.06f * glowAmt, 0.15f + 0.06f * glowAmt, 0.22f + 0.08f * glowAmt, 0.78f);
         }
         else
         {
-            float bg = hov ? 0.21f : 0.15f, bgB = hov ? 0.27f : 0.20f;
-            Render.RoundRect(b, popW, popH, cx, cy, hw, hh, rr, 0, cx, cy, bg, bg, bgB);
+            Render.RoundRect(b, popW, popH, cx, cy, hw, hh, rr, 0, cx, cy, 0.10f, 0.11f, 0.16f, 0.70f);
         }
     }
 
@@ -8163,7 +8201,7 @@ static unsafe class Program
     static void DrawSegmented(uint* b, float x, float y, float w, float h, string prefix, string[] labels, int activeIdx, Action<int> onPick)
     {
         float cx = (x + w * 0.5f) * scale, cy = (y + h * 0.5f) * scale;
-        Render.RoundRect(b, popW, popH, cx, cy, w * 0.5f * scale, h * 0.5f * scale, 10 * scale, 0, cx, cy, 0.14f, 0.14f, 0.19f);
+        Render.RoundRect(b, popW, popH, cx, cy, w * 0.5f * scale, h * 0.5f * scale, 10 * scale, 0, cx, cy, 0.10f, 0.11f, 0.16f, 0.74f);
         float segW = (w - 4f) / labels.Length;
         for (int i = 0; i < labels.Length; i++)
         {
@@ -8173,12 +8211,12 @@ static unsafe class Program
             if (act || hov)
             {
                 float scx = (sx + segW * 0.5f) * scale, scy = (sy + sh * 0.5f) * scale;
-                float r = act ? 0.45f : 0.21f, g = act ? 0.37f : 0.21f, bl = act ? 0.96f : 0.27f;
-                Render.RoundRect(b, popW, popH, scx, scy, segW * 0.5f * scale, sh * 0.5f * scale, 8 * scale, 0, scx, scy, r, g, bl);
+                float r = act ? 0.46f : 0.22f, g = act ? 0.38f : 0.23f, bl = act ? 0.96f : 0.32f;
+                Render.RoundRect(b, popW, popH, scx, scy, segW * 0.5f * scale, sh * 0.5f * scale, 8 * scale, 0, scx, scy, r, g, bl, act ? 0.92f : 0.78f);
             }
             int cap = i;
             popHits.Add((sx, sy, segW, sh, id, () => onPick(cap)));
-            AddText(sx, sy, segW, sh, labels[i], act ? GdiColor(255, 255, 255) : GdiColor(178, 180, 196), fontSmall);
+            AddText(sx, sy, segW, sh, labels[i], act ? GdiColor(255, 255, 255) : GdiColor(186, 190, 210), fontSmall);
         }
     }
 
@@ -8196,21 +8234,21 @@ static unsafe class Program
 
         bool hot = activeSlider == id || hoverId == id;
         float bgX = (x + w * 0.5f) * scale, bgY = (y + h * 0.5f) * scale;
-        Render.RoundRect(b, popW, popH, bgX, bgY, w * 0.5f * scale, h * 0.5f * scale, 8 * scale, 0, bgX, bgY, 0.14f, 0.14f, 0.20f);
-        AddText(x + 9f, y, 90f, h, label, GdiColor(200, 202, 220), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        Render.RoundRect(b, popW, popH, bgX, bgY, w * 0.5f * scale, h * 0.5f * scale, 8 * scale, 0, bgX, bgY, 0.10f, 0.11f, 0.16f, 0.74f);
+        AddText(x + 10f, y, 98f, h, label, GdiColor(208, 212, 230), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-        float trX = x + 102f, trW = MathF.Max(40f, w - 154f), trCy = y + h * 0.5f;
+        float trX = x + 112f, trW = MathF.Max(40f, w - 166f), trCy = y + h * 0.5f;
         float trPxX = trX * scale, trPxW = trW * scale, trPxY = trCy * scale;
-        Render.RoundRect(b, popW, popH, trPxX + trPxW * 0.5f, trPxY, trPxW * 0.5f, 2.5f * scale, 2.5f * scale, 0, trPxX, trPxY, 0.24f, 0.25f, 0.34f);
+        Render.RoundRect(b, popW, popH, trPxX + trPxW * 0.5f, trPxY, trPxW * 0.5f, 2.5f * scale, 2.5f * scale, 0, trPxX, trPxY, 0.24f, 0.26f, 0.36f, 0.90f);
 
         float fillW = trPxW * visT;
         if (fillW > 1f)
-            Render.RoundRect(b, popW, popH, trPxX + fillW * 0.5f, trPxY, fillW * 0.5f, 2.6f * scale, 2.6f * scale, 0, trPxX, trPxY, 0.48f, 0.42f, 0.96f);
+            Render.RoundRect(b, popW, popH, trPxX + fillW * 0.5f, trPxY, fillW * 0.5f, 2.6f * scale, 2.6f * scale, 0, trPxX, trPxY, 0.48f, 0.42f, 0.96f, 0.96f);
 
         float kx = trPxX + fillW;
         if (hot) Render.Glow(b, popW, popH, kx, trPxY, 9.5f * scale, 0.55f, 0.54f, 0.72f, 1.0f);
         Render.Circle(b, popW, popH, kx, trPxY, (hot ? 5.6f : 4.7f) * scale, 0.98f, 0.98f, 1.0f);
-        AddText(x + w - 48f, y, 42f, h, valueLabel, hot ? GdiColor(255, 255, 255) : GdiColor(178, 198, 255), fontSmall, 2u | DT_VCENTER | DT_SINGLELINE);
+        AddText(x + w - 50f, y, 42f, h, valueLabel, hot ? GdiColor(255, 255, 255) : GdiColor(186, 208, 255), fontSmall, 2u | DT_VCENTER | DT_SINGLELINE);
         popSliders.Add((id, trX, y, trW, h, t01, onSlide));
     }
 
@@ -8320,6 +8358,296 @@ static unsafe class Program
         }
     }
 
+    static uint[] GetPopupBackdropPixels(SceneKind sc)
+    {
+        SceneKind resolved = sc == SceneKind.Auto ? world.EffectiveScene : sc;
+        string path = ResolveWallpaperPath(resolved);
+        string key = $"{path ?? ("grad_" + resolved)}|{popW}x{popH}";
+        if (popWpCache.TryGetValue(key, out var cached)) return cached;
+
+        uint[] buf = new uint[popW * popH];
+        bool loaded = false;
+        if (!string.IsNullOrEmpty(path) && File.Exists(path) && gdipToken != IntPtr.Zero)
+        {
+            IntPtr src = IntPtr.Zero, dst = IntPtr.Zero, gfx = IntPtr.Zero;
+            try
+            {
+                if (GdipCreateBitmapFromFile(path, out src) == 0 && src != IntPtr.Zero)
+                {
+                    GdipGetImageWidth(src, out uint iw);
+                    GdipGetImageHeight(src, out uint ih);
+                    if (iw > 0 && ih > 0 && GdipCreateBitmapFromScan0(popW, popH, 0, 0x26200A, IntPtr.Zero, out dst) == 0)
+                    {
+                        if (GdipGetImageGraphicsContext(dst, out gfx) == 0)
+                        {
+                            GdipSetInterpolationMode(gfx, 7); // HighQualityBicubic
+                            float dstRatio = popW / (float)Math.Max(1, popH);
+                            float srcRatio = iw / (float)Math.Max(1, ih);
+                            int sx = 0, sy = 0, sw = (int)iw, sh = (int)ih;
+                            if (srcRatio > dstRatio) { sw = Math.Max(1, (int)(ih * dstRatio)); sx = ((int)iw - sw) / 2; }
+                            else { sh = Math.Max(1, (int)(iw / dstRatio)); sy = ((int)ih - sh) / 2; }
+                            GdipDrawImageRectRectI(gfx, src, 0, 0, popW, popH, sx, sy, sw, sh, 2, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+                            var rc = new GpRect { X = 0, Y = 0, Width = popW, Height = popH };
+                            if (GdipBitmapLockBits(dst, ref rc, 1, 0x26200A, out var bd) == 0)
+                            {
+                                for (int y = 0; y < popH; y++)
+                                {
+                                    byte* row = (byte*)bd.Scan0 + (long)y * bd.Stride;
+                                    float vFade = 0.88f + 0.14f * MathF.Sin(MathF.PI * y / MathF.Max(1, popH));
+                                    for (int x = 0; x < popW; x++)
+                                    {
+                                        uint px = ((uint*)row)[x];
+                                        float cr = ((px >> 16) & 0xFF) * 0.44f * vFade + 8f;
+                                        float cg = ((px >> 8) & 0xFF) * 0.45f * vFade + 9f;
+                                        float cb = (px & 0xFF) * 0.50f * vFade + 14f;
+                                        uint ur = (uint)Math.Clamp(cr, 0f, 255f);
+                                        uint ug = (uint)Math.Clamp(cg, 0f, 255f);
+                                        uint ub = (uint)Math.Clamp(cb, 0f, 255f);
+                                        buf[y * popW + x] = 0xFF000000u | (ur << 16) | (ug << 8) | ub;
+                                    }
+                                }
+                                GdipBitmapUnlockBits(dst, ref bd);
+                                loaded = true;
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (gfx != IntPtr.Zero) GdipDeleteGraphics(gfx);
+                if (dst != IntPtr.Zero) GdipDisposeImage(dst);
+                if (src != IntPtr.Zero) GdipDisposeImage(src);
+            }
+        }
+        if (!loaded)
+        {
+            ((float r, float g, float bl) topC, (float r, float g, float bl) botC) = resolved switch
+            {
+                SceneKind.Snow      => ((0.09f, 0.14f, 0.24f), (0.06f, 0.08f, 0.15f)),
+                SceneKind.Rain      => ((0.07f, 0.15f, 0.22f), (0.05f, 0.09f, 0.14f)),
+                SceneKind.Storm     => ((0.06f, 0.07f, 0.14f), (0.04f, 0.05f, 0.10f)),
+                SceneKind.Wind      => ((0.08f, 0.13f, 0.19f), (0.06f, 0.08f, 0.13f)),
+                SceneKind.Sun       => ((0.22f, 0.16f, 0.09f), (0.11f, 0.08f, 0.12f)),
+                SceneKind.Stars     => ((0.05f, 0.06f, 0.15f), (0.07f, 0.05f, 0.12f)),
+                SceneKind.Leaves    => ((0.18f, 0.10f, 0.07f), (0.09f, 0.07f, 0.10f)),
+                SceneKind.Blossoms  => ((0.19f, 0.10f, 0.17f), (0.09f, 0.07f, 0.13f)),
+                SceneKind.Bubbles   => ((0.06f, 0.16f, 0.24f), (0.07f, 0.09f, 0.17f)),
+                SceneKind.Fireflies => ((0.06f, 0.13f, 0.11f), (0.05f, 0.07f, 0.11f)),
+                SceneKind.Fireworks => ((0.12f, 0.07f, 0.18f), (0.06f, 0.06f, 0.12f)),
+                SceneKind.Aurora    => ((0.05f, 0.17f, 0.16f), (0.09f, 0.06f, 0.18f)),
+                SceneKind.Confetti  => ((0.13f, 0.09f, 0.20f), (0.08f, 0.08f, 0.15f)),
+                _                   => ((0.08f, 0.09f, 0.13f), (0.06f, 0.07f, 0.10f)),
+            };
+            for (int y = 0; y < popH; y++)
+            {
+                float fy = y / MathF.Max(1f, popH - 1f);
+                uint ur = (uint)((topC.r * (1f - fy) + botC.r * fy) * 255f);
+                uint ug = (uint)((topC.g * (1f - fy) + botC.g * fy) * 255f);
+                uint ub = (uint)((topC.bl * (1f - fy) + botC.bl * fy) * 255f);
+                uint col = 0xFF000000u | (ur << 16) | (ug << 8) | ub;
+                new Span<uint>(buf, y * popW, popW).Fill(col);
+            }
+        }
+        if (popWpCache.Count > 24) popWpCache.Clear();
+        popWpCache[key] = buf;
+        return buf;
+    }
+
+    static string SceneDescription(SceneKind k) => k switch
+    {
+        SceneKind.Off       => "Clean desktop with extras (lights, dimmer & toys)",
+        SceneKind.Snow      => "Fluffy snowfall, snowballs & 3-ball snowman",
+        SceneKind.Auto      => "Cycles automatically across 7 seasonal scenes",
+        SceneKind.Rain      => "Translucent aqua rain, ripples & roof puddles",
+        SceneKind.Storm     => "Driving downpour, wind gusts & lightning flashes",
+        SceneKind.Wind      => "Sweeping gusts, mist wisps & drifting surfaces",
+        SceneKind.Sun       => "Warm golden sunbeams & slow water evaporation",
+        SceneKind.Stars     => "Twinkling night canopy & periodic shooting stars",
+        SceneKind.Leaves    => "Fluttering autumn leaves settling along rooftops",
+        SceneKind.Blossoms  => "5-petal pink sakura petals drifting in breeze",
+        SceneKind.Bubbles   => "Floating iridescent bubbles with pop sparkles",
+        SceneKind.Fireflies => "Soft chartreuse fireflies glowing across night",
+        SceneKind.Fireworks => "Rockets launching & blooming spark bursts",
+        SceneKind.Aurora    => "Flowing emerald & violet polar light curtains",
+        SceneKind.Confetti  => "Spinning festive ribbons & party snowfall",
+        _                   => "Interactive desktop weather overlay",
+    };
+
+    static void PaintPopupBackdrop(uint* b, SceneKind desiredBg, float dt, float t)
+    {
+        if (!popBgInit)
+        {
+            popBgInit = true;
+            for (int i = 0; i < popBgParticles.Length; i++)
+            {
+                popBgParticles[i] = new PopParticle
+                {
+                    X = Rnd.F(0, PopLogicalW), Y = Rnd.F(0, PopLogicalH),
+                    Vx = Rnd.F(-14f, 14f), Vy = Rnd.F(28f, 82f),
+                    Sz = Rnd.F(1.6f, 4.2f), Phase = Rnd.F(0, 6.28f),
+                    Alpha = Rnd.F(0.35f, 0.85f), Kind = i % 6,
+                };
+            }
+            popVisTarget = popVisPrev = desiredBg;
+            popVisBlend = 1f;
+        }
+
+        if (desiredBg != popVisTarget)
+        {
+            popVisPrev = popVisTarget;
+            popVisTarget = desiredBg;
+            popVisBlend = 0f;
+        }
+        if (popVisBlend < 1f)
+            popVisBlend = MathF.Min(1f, popVisBlend + MathF.Max(0.004f, dt) * 6.8f);
+
+        uint[] dstArr = GetPopupBackdropPixels(popVisTarget);
+        if (popVisBlend >= 0.999f)
+        {
+            fixed (uint* src = dstArr) Buffer.MemoryCopy(src, b, (long)popW * popH * 4, (long)popW * popH * 4);
+        }
+        else
+        {
+            uint[] srcArr = GetPopupBackdropPixels(popVisPrev);
+            float u = popVisBlend * popVisBlend * (3f - 2f * popVisBlend);
+            int w1 = Math.Clamp((int)(u * 256f), 0, 256), w0 = 256 - w1;
+            int total = popW * popH;
+            fixed (uint* p0 = srcArr, p1 = dstArr)
+            {
+                for (int i = 0; i < total; i++)
+                {
+                    uint a = p0[i], c = p1[i];
+                    uint r = (((a >> 16) & 0xFF) * (uint)w0 + ((c >> 16) & 0xFF) * (uint)w1) >> 8;
+                    uint g = (((a >> 8) & 0xFF) * (uint)w0 + ((c >> 8) & 0xFF) * (uint)w1) >> 8;
+                    uint bl = ((a & 0xFF) * (uint)w0 + (c & 0xFF) * (uint)w1) >> 8;
+                    b[i] = 0xFF000000u | (r << 16) | (g << 8) | bl;
+                }
+            }
+        }
+
+        // Animated atmospheric background effects matching currently active / hovered weather
+        SceneKind vis = popVisTarget == SceneKind.Auto ? world.EffectiveScene : popVisTarget;
+        if (vis == SceneKind.Off) return;
+
+        if (vis == SceneKind.Aurora)
+        {
+            for (int x = 0; x < popW; x += 2)
+            {
+                float lx = x / scale;
+                float wave1 = 92f + MathF.Sin(lx * 0.022f + t * 1.4f) * 28f + MathF.Cos(lx * 0.045f - t * 0.9f) * 14f;
+                float amp = 0.5f + 0.5f * MathF.Sin(lx * 0.015f - t * 0.8f);
+                float cr = 0.16f + 0.45f * amp, cg = 0.90f - 0.35f * amp, cb = 0.65f + 0.32f * amp;
+                Render.Glow(b, popW, popH, x, wave1 * scale, 26f * scale, 0.11f, cr, cg, cb);
+            }
+        }
+        else if (vis == SceneKind.Sun)
+        {
+            Render.Glow(b, popW, popH, popW * 0.88f, 18f * scale, 145f * scale, 0.24f, 1.0f, 0.84f, 0.36f);
+            Render.Line(b, popW, popH, popW * 0.88f, 0, popW * 0.35f, popH * 0.45f, 34f * scale, 1.0f, 0.90f, 0.55f, 0.07f);
+        }
+        else if (vis == SceneKind.Storm)
+        {
+            if (Rnd.F(0, 1) < 0.014f) popHoverFlash = 0.95f;
+            popHoverFlash = MathF.Max(0f, popHoverFlash - dt * 3.8f);
+            if (popHoverFlash > 0.02f)
+                Render.Glow(b, popW, popH, popW * 0.55f, popH * 0.18f, 210f * scale, 0.24f * popHoverFlash, 0.78f, 0.88f, 1.0f);
+        }
+
+        float dtEff = Math.Clamp(dt, 0.004f, 0.05f);
+        for (int i = 0; i < popBgParticles.Length; i++)
+        {
+            ref var p = ref popBgParticles[i];
+            switch (vis)
+            {
+                case SceneKind.Rain:
+                case SceneKind.Storm:
+                {
+                    bool st = vis == SceneKind.Storm;
+                    p.X += (st ? 68f : 18f) * dtEff;
+                    p.Y += (st ? 340f : 260f) * dtEff;
+                    if (p.Y > PopLogicalH + 14) { p.Y = -14; p.X = Rnd.F(-30, PopLogicalW); }
+                    if (p.X > PopLogicalW + 14) p.X -= PopLogicalW + 28;
+                    float len = (8f + p.Sz * 2.2f) * scale, dx = (st ? 2.4f : 0.7f) * scale;
+                    Render.Line(b, popW, popH, p.X * scale, p.Y * scale, p.X * scale - dx, p.Y * scale - len, 1.15f * scale, 0.78f, 0.90f, 1.0f, p.Alpha * 0.52f);
+                    break;
+                }
+                case SceneKind.Wind:
+                {
+                    p.X += (210f + p.Sz * 30f) * dtEff;
+                    p.Y += MathF.Sin(t * 2.2f + p.Phase) * 18f * dtEff;
+                    if (p.X > PopLogicalW + 28) { p.X = -28; p.Y = Rnd.F(12, PopLogicalH - 12); }
+                    Render.Line(b, popW, popH, p.X * scale, p.Y * scale, (p.X - 18f - p.Sz * 3f) * scale, p.Y * scale, 1.2f * scale, 0.84f, 0.92f, 1.0f, p.Alpha * 0.36f);
+                    break;
+                }
+                case SceneKind.Bubbles:
+                {
+                    p.X += MathF.Sin(t * 1.4f + p.Phase) * 12f * dtEff;
+                    p.Y -= (26f + p.Sz * 4f) * dtEff;
+                    if (p.Y < -14) { p.Y = PopLogicalH + 14; p.X = Rnd.F(12, PopLogicalW - 12); }
+                    float rad = (p.Sz * 2.1f + 2.5f) * scale;
+                    Render.Circle(b, popW, popH, p.X * scale, p.Y * scale, rad, 0.58f, 0.88f, 1.0f, p.Alpha * 0.24f);
+                    Render.Circle(b, popW, popH, (p.X - p.Sz * 0.65f) * scale, (p.Y - p.Sz * 0.65f) * scale, MathF.Max(1f, rad * 0.26f), 1f, 1f, 1f, p.Alpha * 0.52f);
+                    break;
+                }
+                case SceneKind.Stars:
+                case SceneKind.Fireflies:
+                {
+                    bool ff = vis == SceneKind.Fireflies;
+                    p.X += MathF.Cos(t * 0.9f + p.Phase) * (ff ? 16f : 1.5f) * dtEff;
+                    p.Y += MathF.Sin(t * 1.1f + p.Phase * 1.3f) * (ff ? 14f : 1.0f) * dtEff;
+                    if (p.X < 6) p.X = PopLogicalW - 6; if (p.X > PopLogicalW - 6) p.X = 6;
+                    if (p.Y < 6) p.Y = PopLogicalH - 6; if (p.Y > PopLogicalH - 6) p.Y = 6;
+                    float tw = 0.35f + 0.65f * (0.5f + 0.5f * MathF.Sin(t * 3.0f + p.Phase * 2f));
+                    (float cr, float cg, float cb) = ff ? (0.82f, 1.0f, 0.34f) : (0.94f, 0.96f, 1.0f);
+                    Render.Glow(b, popW, popH, p.X * scale, p.Y * scale, (p.Sz * 2.4f + 2f) * scale, p.Alpha * tw * 0.45f, cr, cg, cb);
+                    Render.Circle(b, popW, popH, p.X * scale, p.Y * scale, MathF.Max(1f, p.Sz * 0.55f) * scale, 1f, 1f, 0.92f, p.Alpha * tw);
+                    break;
+                }
+                case SceneKind.Leaves:
+                case SceneKind.Blossoms:
+                {
+                    bool pink = vis == SceneKind.Blossoms;
+                    p.X += (18f + MathF.Sin(t * 1.7f + p.Phase) * 20f) * dtEff;
+                    p.Y += (34f + p.Sz * 6f) * dtEff;
+                    if (p.Y > PopLogicalH + 10) { p.Y = -10; p.X = Rnd.F(0, PopLogicalW); }
+                    if (p.X > PopLogicalW + 10) p.X -= PopLogicalW + 20;
+                    (float cr, float cg, float cb) = pink ? (1.0f, 0.70f, 0.84f) : ((p.Kind & 1) == 0 ? (0.96f, 0.46f, 0.14f) : (0.96f, 0.72f, 0.18f));
+                    Render.RoundRect(b, popW, popH, p.X * scale, p.Y * scale, (p.Sz * 0.8f + 1.5f) * scale, (p.Sz * 0.45f + 0.8f) * scale, 1.0f * scale, t * 2.2f + p.Phase, p.X * scale, p.Y * scale, cr, cg, cb, p.Alpha * 0.55f);
+                    break;
+                }
+                case SceneKind.Confetti:
+                case SceneKind.Fireworks:
+                {
+                    p.X += MathF.Sin(t * 2.0f + p.Phase) * 22f * dtEff;
+                    p.Y += (vis == SceneKind.Fireworks ? 36f : 56f) * dtEff;
+                    if (p.Y > PopLogicalH + 10) { p.Y = -10; p.X = Rnd.F(12, PopLogicalW - 12); }
+                    (float cr, float cg, float cb) = (p.Kind % 4) switch { 0 => (1f, 0.34f, 0.46f), 1 => (0.28f, 0.84f, 1f), 2 => (1f, 0.84f, 0.22f), _ => (0.72f, 0.48f, 1f) };
+                    if (vis == SceneKind.Fireworks) Render.Glow(b, popW, popH, p.X * scale, p.Y * scale, p.Sz * 2.2f * scale, p.Alpha * 0.45f, cr, cg, cb);
+                    else Render.RoundRect(b, popW, popH, p.X * scale, p.Y * scale, 2.5f * scale, 1.4f * scale, 0.5f * scale, t * 3.5f + p.Phase, p.X * scale, p.Y * scale, cr, cg, cb, p.Alpha * 0.62f);
+                    break;
+                }
+                case SceneKind.Sun:
+                {
+                    p.X += MathF.Sin(t * 0.8f + p.Phase) * 10f * dtEff;
+                    p.Y += 16f * dtEff;
+                    if (p.Y > PopLogicalH + 10) { p.Y = -10; p.X = Rnd.F(10, PopLogicalW - 10); }
+                    Render.Glow(b, popW, popH, p.X * scale, p.Y * scale, (p.Sz * 2f + 1.5f) * scale, p.Alpha * 0.34f, 1.0f, 0.88f, 0.42f);
+                    break;
+                }
+                default: // Snow & Aurora gentle flakes
+                {
+                    p.X += MathF.Sin(t * 1.4f + p.Phase) * 14f * dtEff;
+                    p.Y += (28f + p.Sz * 8f) * dtEff;
+                    if (p.Y > PopLogicalH + 10) { p.Y = -10; p.X = Rnd.F(0, PopLogicalW); }
+                    Render.Disc(b, popW, popH, p.X * scale, p.Y * scale, MathF.Max(1.2f, p.Sz * 0.72f) * scale, p.Alpha * 0.52f);
+                    break;
+                }
+            }
+        }
+    }
+
     static void PaintPopup()
     {
         PAINTSTRUCT ps;
@@ -8329,50 +8657,67 @@ static unsafe class Program
         popSliders.Clear();
         popTexts.Clear();
 
-        // Dark slate-purple background (#181820)
-        uint bg = 0xFF181820;
-        new Span<uint>(b, popW * popH).Fill(bg);
+        (SceneKind kind, string name)[] scenes =
+        {
+            (SceneKind.Off, "Off"), (SceneKind.Snow, "Snow"), (SceneKind.Auto, "Auto"), (SceneKind.Rain, "Rain"), (SceneKind.Storm, "Storm"),
+            (SceneKind.Wind, "Wind"), (SceneKind.Sun, "Sun"), (SceneKind.Stars, "Stars"), (SceneKind.Leaves, "Leaves"), (SceneKind.Blossoms, "Blossom"),
+            (SceneKind.Bubbles, "Bubbles"), (SceneKind.Fireflies, "Firefly"), (SceneKind.Fireworks, "Firework"), (SceneKind.Aurora, "Aurora"), (SceneKind.Confetti, "Confetti"),
+        };
 
-        // Top 5 Tabs: Scene | Effects | Vehicles | Buddies | Focus
+        SceneKind? hoveredCardScene = null;
+        if (activeTab == 0 && hoverId.StartsWith("sc_", StringComparison.Ordinal) && int.TryParse(hoverId.AsSpan(3), out int hIdx) && hIdx >= 0 && hIdx < scenes.Length)
+            hoveredCardScene = scenes[hIdx].kind;
+
+        popHoverFade = hoveredCardScene.HasValue
+            ? MathF.Min(1f, popHoverFade + MathF.Max(0.004f, popAnimDt) * 10f)
+            : MathF.Max(0f, popHoverFade - MathF.Max(0.004f, popAnimDt) * 8f);
+
+        SceneKind activeApplied = world.MixMode ? world.WallpaperScene : (world.Scene == SceneKind.Auto ? world.EffectiveScene : world.Scene);
+        PaintPopupBackdrop(b, hoveredCardScene ?? activeApplied, popAnimDt, world.Time);
+
+        float pad = 14f, innerW = PopLogicalW - pad * 2f;
+
+        // Top 5 Tabs bar: Scene | Effects | Vehicles | Buddies | Focus
+        Render.RoundRect(b, popW, popH, PopLogicalW * 0.5f * scale, 27f * scale, innerW * 0.5f * scale, 15f * scale, 10f * scale, 0, 0, 0, 0.08f, 0.09f, 0.14f, 0.78f);
         string[] tabs = { "Scene", "Effects", "Vehicles", "Buddies", "Focus" };
-        float tabW = (PopLogicalW - 24f) / 5f;
+        float tabW = (innerW - 6f) / 5f;
         for (int i = 0; i < 5; i++)
         {
-            float tx = 12f + i * tabW, ty = 12f, th = 28f;
+            float tx = pad + 3f + i * tabW, ty = 14f, th = 26f;
             string tid = $"tab_{i}";
             bool act = i == activeTab, hov = hoverId == tid;
             if (act || hov)
             {
                 float tcx = (tx + tabW * 0.5f) * scale, tcy = (ty + th * 0.5f) * scale;
-                float r = act ? 0.45f : 0.21f, g = act ? 0.37f : 0.21f, bl = act ? 0.96f : 0.27f;
-                Render.RoundRect(b, popW, popH, tcx, tcy, tabW * 0.5f * scale, th * 0.5f * scale, 9 * scale, 0, tcx, tcy, r, g, bl);
+                float r = act ? 0.46f : 0.22f, g = act ? 0.38f : 0.23f, bl = act ? 0.96f : 0.32f;
+                Render.RoundRect(b, popW, popH, tcx, tcy, tabW * 0.5f * scale, th * 0.5f * scale, 8 * scale, 0, tcx, tcy, r, g, bl, act ? 0.94f : 0.78f);
             }
             int cap = i;
             popHits.Add((tx, ty, tabW, th, tid, () => activeTab = cap));
-            AddText(tx, ty, tabW, th, tabs[i], act ? GdiColor(255, 255, 255) : GdiColor(168, 170, 188), fontSemi);
+            AddText(tx, ty, tabW, th, tabs[i], act ? GdiColor(255, 255, 255) : GdiColor(184, 188, 208), fontSemi);
         }
 
         if (activeTab == 0) // Scene
         {
-            (SceneKind kind, string name)[] scenes =
-            {
-                (SceneKind.Off, "Off"), (SceneKind.Snow, "Snow"), (SceneKind.Auto, "Auto"), (SceneKind.Rain, "Rain"), (SceneKind.Storm, "Storm"),
-                (SceneKind.Wind, "Wind"), (SceneKind.Sun, "Sun"), (SceneKind.Stars, "Stars"), (SceneKind.Leaves, "Leaves"), (SceneKind.Blossoms, "Blossom"),
-                (SceneKind.Bubbles, "Bubbles"), (SceneKind.Fireflies, "Firefly"), (SceneKind.Fireworks, "Firework"), (SceneKind.Aurora, "Aurora"), (SceneKind.Confetti, "Confetti"),
-            };
-            float gap = 5f, cw = (PopLogicalW - 24f - gap * 4f) / 5f, ch = 53f;
+            float gap = 6f, cw = (innerW - gap * 4f) / 5f, ch = 52f;
+            float dtCard = Math.Clamp(popAnimDt, 0.004f, 0.05f);
             for (int i = 0; i < scenes.Length; i++)
             {
                 int row = i / 5, col = i % 5;
-                float x = 12f + col * (cw + gap), y = 46f + row * (ch + gap);
+                float x = pad + col * (cw + gap), y = 50f + row * (ch + gap);
                 var (sk, nm) = scenes[i];
                 bool act = world.MixMode
                     ? (SnowWorld.IsMixable(sk) && world.HasWeather(sk))
                     : world.Scene == sk;
                 string id = $"sc_{i}";
-                DrawCard(b, x, y, cw, ch, 9, act, id);
-                DrawSceneIcon(b, sk, x + cw * 0.5f, y + 20f, act);
-                AddText(x, y + 33f, cw, 18f, nm, act ? GdiColor(255, 255, 255) : GdiColor(216, 218, 230), fontSmall);
+                bool isHov = hoverId == id;
+                popCardHover[i] = isHov
+                    ? MathF.Min(1f, popCardHover[i] + dtCard * 12f)
+                    : MathF.Max(0f, popCardHover[i] - dtCard * 9f);
+
+                DrawCard(b, x, y, cw, ch, 9, act, id, popCardHover[i]);
+                DrawSceneIcon(b, sk, x + cw * 0.5f, y + 19f - popCardHover[i] * 1.6f, act || popCardHover[i] > 0.3f);
+                AddText(x, y + 32f, cw, 18f, nm, (act || popCardHover[i] > 0.4f) ? GdiColor(255, 255, 255) : GdiColor(218, 222, 236), fontSmall);
                 popHits.Add((x, y, cw, ch, id, () =>
                 {
                     world.SetScene(sk);
@@ -8382,13 +8727,24 @@ static unsafe class Program
                 }));
             }
 
-            AddText(12f, 216f, 228f, 20f,
-                    world.MixMode
-                        ? world.MixSummary
-                        : (world.Scene == SceneKind.Off ? "Only extras like fairy lights or dimmer" : $"Active: {world.EffectiveScene}  •  Sky & window fx"),
-                    world.MixMode ? GdiColor(186, 174, 255) : GdiColor(150, 152, 170), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            // Clean Live Status / Smooth Hover Preview Banner + Mix Weathers Toggle
+            float bannerY = 226f, bannerH = 52f;
+            float mixW = 122f, infoW = innerW - mixW - 8f;
+            DrawCard(b, pad, bannerY, infoW, bannerH, 10, false, "sc_prev_box", popHoverFade * 0.85f);
+            SceneKind dispKind = hoveredCardScene ?? (world.MixMode ? world.WallpaperScene : world.EffectiveScene);
+            DrawSceneIcon(b, dispKind, pad + 21f, bannerY + bannerH * 0.5f, true);
+            string topLine = hoveredCardScene.HasValue
+                ? $"Preview: {hoveredCardScene.Value}"
+                : (world.MixMode ? world.MixSummary : (world.Scene == SceneKind.Off ? "Effects Off" : $"Active: {world.EffectiveScene}"));
+            string subLine = hoveredCardScene.HasValue
+                ? SceneDescription(hoveredCardScene.Value)
+                : (world.MixMode ? "Combined physics & smart wallpaper active" : (world.Scene == SceneKind.Off ? "Extras active (lights, dimmer & toys)" : "Sky, window ledges & fluid physics active"));
+            AddText(pad + 40f, bannerY + 6f, infoW - 46f, 19f, topLine,
+                    hoveredCardScene.HasValue ? GdiColor(172, 225, 255) : GdiColor(246, 248, 255), fontSemi, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            AddText(pad + 40f, bannerY + 27f, infoW - 46f, 18f, subLine,
+                    hoveredCardScene.HasValue ? GdiColor(218, 226, 245) : GdiColor(176, 182, 206), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-            DrawMiniToggle(b, 246f, 216f, PopLogicalW - 258f, 20f, "mix_mode", "Mix Weathers", world.MixMode, () =>
+            DrawMiniToggle(b, pad + infoW + 8f, bannerY, mixW, bannerH, "mix_mode", "Mix Mode", world.MixMode, () =>
             {
                 world.ToggleMixMode();
                 SaveSceneAndMixSettings();
@@ -8396,123 +8752,125 @@ static unsafe class Program
                 CozySound.Sync(soundOn && !paused && !fsPaused, world.WallpaperScene);
             });
 
-            DrawToggleRow(b, 12f, 239f, PopLogicalW - 24f, 33f, "fairy", "Fairy Lights", world.LightsOn,
-                () =>
-                {
-                    float lx = 29f * scale, ly = 255f * scale;
-                    Render.Circle(b, popW, popH, lx, ly - 2f * scale, 4.0f * scale, 0.72f, 0.74f, 0.82f);
-                    Render.Circle(b, popW, popH, lx, ly - 2f * scale, 2.5f * scale, 0.15f, 0.15f, 0.21f);
-                    Render.Line(b, popW, popH, lx - 2f * scale, ly + 4f * scale, lx + 2f * scale, ly + 4f * scale, 1.5f * scale, 0.72f, 0.74f, 0.82f);
-                },
-                () => { world.LightsOn = !world.LightsOn; SaveSetting("fairyLights", world.LightsOn); });
-
-            float mw2 = (PopLogicalW - 30f) / 2f;
-            DrawMiniToggle(b, 12f, 276f, mw2, 32f, "sky_fx", "Sky Effects", world.SkyEffectsOn, () =>
+            // Atmosphere & Wallpaper Section (clean 3-up row + spacious Wallpaper selector)
+            AddText(pad, 287f, innerW, 14f, "ATMOSPHERE & 4K WALLPAPER", GdiColor(184, 188, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            float mw3 = (innerW - 12f) / 3f;
+            DrawMiniToggle(b, pad, 305f, mw3, 33f, "fairy", "Fairy Lights", world.LightsOn, () =>
+            {
+                world.LightsOn = !world.LightsOn;
+                SaveSetting("fairyLights", world.LightsOn);
+            });
+            DrawMiniToggle(b, pad + mw3 + 6f, 305f, mw3, 33f, "sky_fx", "Sky Effects", world.SkyEffectsOn, () =>
             {
                 world.SkyEffectsOn = !world.SkyEffectsOn;
                 SaveSetting("skyEffects", world.SkyEffectsOn);
             });
-            DrawMiniToggle(b, 18f + mw2, 276f, mw2, 32f, "day_tint", "Golden Hour Tint", world.DayTintOn, () =>
+            DrawMiniToggle(b, pad + (mw3 + 6f) * 2f, 305f, mw3, 33f, "day_tint", "Golden Tint", world.DayTintOn, () =>
             {
                 world.DayTintOn = !world.DayTintOn;
                 SaveSetting("dayTint", world.DayTintOn);
             });
 
-            // 20-Wallpaper Switcher for active weather (smart dominant selection in Mix Mode!) + 4K Wallpaper toggle
             var effSc = world.WallpaperScene;
             bool hasWp = WallpaperBaseName(effSc) != null;
             int curWp = hasWp ? wpVariants[(int)effSc] + 1 : 0;
-            float leftW = 240f, rightW = PopLogicalW - 24f - leftW - 6f;
-            DrawCard(b, 12f, 314f, 32f, 32f, 8, false, "wp_prev");
-            AddText(12f, 314f, 32f, 32f, "<", GdiColor(232, 234, 246), fontSemi);
-            if (hasWp) popHits.Add((12f, 314f, 32f, 32f, "wp_prev", () => CycleWallpaper(-1)));
+            float wpTogW = 88f, wpNavW = innerW - wpTogW - 8f, btnSq = 36f;
+            DrawCard(b, pad, 344f, btnSq, 33f, 8, false, "wp_prev");
+            AddText(pad, 344f, btnSq, 33f, "<", GdiColor(238, 240, 250), fontSemi);
+            if (hasWp) popHits.Add((pad, 344f, btnSq, 33f, "wp_prev", () => CycleWallpaper(-1)));
 
-            DrawCard(b, 48f, 314f, leftW - 72f, 32f, 8, sceneWallpaperOn && hasWp, "wp_next_lbl");
-            AddText(48f, 314f, leftW - 72f, 32f,
-                    hasWp ? (world.MixMode ? $"WP ({effSc})  {curWp}/{WallpapersPerScene}" : $"Wallpaper  {curWp} / {WallpapersPerScene}  (Next)") : "No Wallpaper (Off)",
-                    sceneWallpaperOn && hasWp ? GdiColor(255, 255, 255) : GdiColor(175, 177, 194), fontSmall);
-            if (hasWp) popHits.Add((48f, 314f, leftW - 72f, 32f, "wp_next_lbl", () => CycleWallpaper(1)));
+            float wpMidX = pad + btnSq + 6f, wpMidW = wpNavW - btnSq * 2f - 12f;
+            DrawCard(b, wpMidX, 344f, wpMidW, 33f, 8, sceneWallpaperOn && hasWp, "wp_next_lbl");
+            AddText(wpMidX, 344f, wpMidW, 33f,
+                    hasWp ? (world.MixMode ? $"WP ({effSc})  {curWp} / {WallpapersPerScene}" : $"Wallpaper  {curWp} / {WallpapersPerScene}  (Next)") : "No Wallpaper (Off)",
+                    sceneWallpaperOn && hasWp ? GdiColor(255, 255, 255) : GdiColor(186, 190, 210), fontSmall);
+            if (hasWp) popHits.Add((wpMidX, 344f, wpMidW, 33f, "wp_next_lbl", () => CycleWallpaper(1)));
 
-            DrawCard(b, 12f + leftW - 32f, 314f, 32f, 32f, 8, false, "wp_next");
-            AddText(12f + leftW - 32f, 314f, 32f, 32f, ">", GdiColor(232, 234, 246), fontSemi);
-            if (hasWp) popHits.Add((12f + leftW - 32f, 314f, 32f, 32f, "wp_next", () => CycleWallpaper(1)));
+            float wpRightBtnX = wpMidX + wpMidW + 6f;
+            DrawCard(b, wpRightBtnX, 344f, btnSq, 33f, 8, false, "wp_next");
+            AddText(wpRightBtnX, 344f, btnSq, 33f, ">", GdiColor(238, 240, 250), fontSemi);
+            if (hasWp) popHits.Add((wpRightBtnX, 344f, btnSq, 33f, "wp_next", () => CycleWallpaper(1)));
 
-            DrawMiniToggle(b, 18f + leftW, 314f, rightW, 32f, "sc_wp", "4K WP", sceneWallpaperOn, () =>
+            DrawMiniToggle(b, pad + wpNavW + 8f, 344f, wpTogW, 33f, "sc_wp", "4K WP", sceneWallpaperOn, () =>
             {
                 sceneWallpaperOn = !sceneWallpaperOn;
                 SaveSetting("sceneWallpaper", sceneWallpaperOn);
                 SyncSceneWallpaper(force: true);
             });
 
-            AddText(12f, 353f, PopLogicalW - 24f, 15f, "WINDOW LOOK", GdiColor(170, 172, 188), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            // Window Look Section
+            AddText(pad, 388f, innerW, 14f, "WINDOW LOOK", GdiColor(184, 188, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             string[] looks = { "None", "Rainbow", "Flashlight", "Glow frame", "Icicles", "Frost" };
-            float lw3 = (PopLogicalW - 36f) / 3f;
+            float lw3 = (innerW - 12f) / 3f;
             for (int i = 0; i < looks.Length; i++)
             {
                 int row = i / 3, col = i % 3;
-                float x = 12f + col * (lw3 + 6f), y = 371f + row * 32f;
+                float x = pad + col * (lw3 + 6f), y = 406f + row * 35f;
                 bool act = (int)world.WinLook == i;
                 string lid = $"lk_{i}";
-                DrawCard(b, x, y, lw3, 28f, 8, act, lid);
-                AddText(x, y, lw3, 28f, looks[i], act ? GdiColor(255, 255, 255) : GdiColor(210, 212, 226), fontSmall);
+                DrawCard(b, x, y, lw3, 30f, 8, act, lid);
+                AddText(x, y, lw3, 30f, looks[i], act ? GdiColor(255, 255, 255) : GdiColor(216, 220, 236), fontSmall);
                 int cap = i;
-                popHits.Add((x, y, lw3, 28f, lid, () => { world.WinLook = (WindowLook)cap; SaveSettingRaw("winLook", cap.ToString()); }));
+                popHits.Add((x, y, lw3, 30f, lid, () => { world.WinLook = (WindowLook)cap; SaveSettingRaw("winLook", cap.ToString()); }));
             }
 
-            DrawCard(b, 12f, 441f, PopLogicalW - 24f, 36f, 10, false, "sc_cel");
-            AddText(12f, 441f, PopLogicalW - 24f, 36f, "Launch Celebration Fireworks Burst", GdiColor(246, 224, 152), fontSemi);
-            popHits.Add((12f, 441f, PopLogicalW - 24f, 36f, "sc_cel", () => world.TriggerCelebration()));
+            DrawCard(b, pad, 484f, innerW, 36f, 10, false, "sc_cel");
+            AddText(pad, 484f, innerW, 36f, "Launch Celebration Fireworks Burst", GdiColor(252, 228, 152), fontSemi);
+            popHits.Add((pad, 484f, innerW, 36f, "sc_cel", () => world.TriggerCelebration()));
+
+            AddText(pad, 526f, innerW, 18f, "Hover any weather card for live animated preview  •  Scroll over tabs", GdiColor(168, 174, 198), fontSmall);
         }
         else if (activeTab == 1) // Effects
         {
-            float mw2 = (PopLogicalW - 30f) / 2f;
-            DrawMiniToggle(b, 12f, 48f, mw2, 34f, "sweep", "Mouse Sweep", world.MouseSweepOn, () =>
+            AddText(pad, 50f, innerW, 14f, "INTERACTIVE PHYSICS", GdiColor(184, 188, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            float mw2 = (innerW - 8f) / 2f;
+            DrawMiniToggle(b, pad, 68f, mw2, 34f, "sweep", "Mouse Sweep", world.MouseSweepOn, () =>
             {
                 world.MouseSweepOn = !world.MouseSweepOn;
                 SaveSetting("mouseSweep", world.MouseSweepOn);
             });
-            DrawMiniToggle(b, 18f + mw2, 48f, mw2, 34f, "balls", "Snowballs", world.SnowballsOn, () =>
+            DrawMiniToggle(b, pad + mw2 + 8f, 68f, mw2, 34f, "balls", "Snowballs", world.SnowballsOn, () =>
             {
                 world.SnowballsOn = !world.SnowballsOn;
                 SaveSetting("snowballs", world.SnowballsOn);
             });
-            DrawMiniToggle(b, 12f, 88f, mw2, 34f, "shake", "Window Shake", world.WindowShakeOn, () =>
+            DrawMiniToggle(b, pad, 108f, mw2, 34f, "shake", "Window Shake", world.WindowShakeOn, () =>
             {
                 world.WindowShakeOn = !world.WindowShakeOn;
                 SaveSetting("winShake", world.WindowShakeOn);
             });
-            DrawMiniToggle(b, 18f + mw2, 88f, mw2, 34f, "clickb", "Click Burst", world.ClickBurstOn, () =>
+            DrawMiniToggle(b, pad + mw2 + 8f, 108f, mw2, 34f, "clickb", "Click Burst", world.ClickBurstOn, () =>
             {
                 world.ClickBurstOn = !world.ClickBurstOn;
                 SaveSetting("clickBurst", world.ClickBurstOn);
             });
-            DrawMiniToggle(b, 12f, 128f, mw2, 34f, "fire_on", "Cozy Campfire", world.CampfireOn, () =>
+            DrawMiniToggle(b, pad, 148f, mw2, 34f, "fire_on", "Cozy Campfire", world.CampfireOn, () =>
             {
                 world.CampfireOn = !world.CampfireOn;
                 SaveSetting("campfire", world.CampfireOn);
             });
-            DrawMiniToggle(b, 18f + mw2, 128f, mw2, 34f, "foot_on", "Footprints & Drips", world.FootprintsOn, () =>
+            DrawMiniToggle(b, pad + mw2 + 8f, 148f, mw2, 34f, "foot_on", "Footprints & Drips", world.FootprintsOn, () =>
             {
                 world.FootprintsOn = !world.FootprintsOn;
                 SaveSetting("footprints", world.FootprintsOn);
             });
 
-            AddText(12f, 174f, PopLogicalW - 24f, 16f, "MOUSE TRAIL EFFECT", GdiColor(170, 172, 188), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            DrawSegmented(b, 12f, 194f, PopLogicalW - 24f, 32f, "trail", new[] { "None", "Snowdust", "Sparkles", "Bubbles" }, world.MouseTrailMode, idx =>
+            AddText(pad, 194f, innerW, 15f, "MOUSE TRAIL EFFECT", GdiColor(184, 188, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawSegmented(b, pad, 212f, innerW, 32f, "trail", new[] { "None", "Snowdust", "Sparkles", "Bubbles" }, world.MouseTrailMode, idx =>
             {
                 world.MouseTrailMode = idx;
                 SaveSettingRaw("trail", idx.ToString());
             });
 
-            AddText(12f, 236f, PopLogicalW - 24f, 16f, "SNOW & WATER LAYER DEPTH", GdiColor(170, 172, 188), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            DrawSegmented(b, 12f, 254f, PopLogicalW - 24f, 28f, "layerw", new[] { "Thin", "Normal", "Thick", "Deep" }, world.LayerLevel, idx =>
+            AddText(pad, 256f, innerW, 15f, "SNOW & WATER LAYER DEPTH", GdiColor(184, 188, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawSegmented(b, pad, 274f, innerW, 28f, "layerw", new[] { "Thin", "Normal", "Thick", "Deep" }, world.LayerLevel, idx =>
             {
                 world.SetLayerLevel(idx);
                 settings["layerWidth"] = idx.ToString();
                 settings["layerScale"] = world.CustomLayerScale.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
                 FlushSettings();
             });
-            DrawSlider(b, 12f, 286f, PopLogicalW - 24f, 24f, "sl_layer", "Custom Depth", $"{world.CustomLayerScale:0.00}x",
+            DrawSlider(b, pad, 308f, innerW, 26f, "sl_layer", "Custom Depth", $"{world.CustomLayerScale:0.00}x",
                        (world.CustomLayerScale - 0.30f) / 2.90f, t01 =>
             {
                 float val = MathF.Round((0.30f + t01 * 2.90f) * 100f) / 100f;
@@ -8521,39 +8879,41 @@ static unsafe class Program
                 settings["layerWidth"] = world.LayerLevel.ToString();
             });
 
-            AddText(12f, 319f, PopLogicalW - 24f, 16f, "SPLASH INTENSITY", GdiColor(170, 172, 188), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            DrawSegmented(b, 12f, 337f, PopLogicalW - 24f, 28f, "splash", new[] { "Off", "Low", "Normal", "High" }, world.SplashLevel, idx =>
+            AddText(pad, 346f, innerW, 15f, "SPLASH & CURSOR PHYSICS", GdiColor(184, 188, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawSegmented(b, pad, 364f, innerW, 28f, "splash", new[] { "Off", "Low", "Normal", "High" }, world.SplashLevel, idx =>
             {
                 world.SplashLevel = idx;
                 SaveSettingRaw("sweepSplash", idx.ToString());
             });
 
-            DrawSlider(b, 12f, 373f, PopLogicalW - 24f, 24f, "sl_mrad", "Mouse Radius", $"{(int)MathF.Round(world.MouseRadius)}px",
+            DrawSlider(b, pad, 398f, innerW, 26f, "sl_mrad", "Mouse Radius", $"{(int)MathF.Round(world.MouseRadius)}px",
                        (world.MouseRadius - 20f) / 120f, t01 =>
             {
                 world.MouseRadius = MathF.Round(20f + t01 * 120f);
                 settings["mouseRadius"] = ((int)world.MouseRadius).ToString();
             });
 
-            DrawCard(b, 12f, 407f, PopLogicalW - 24f, 36f, 10, false, "clr_r");
-            AddText(12f, 407f, PopLogicalW - 24f, 36f, "Clear All Weather Piles", GdiColor(240, 242, 250), fontSemi);
-            popHits.Add((12f, 407f, PopLogicalW - 24f, 36f, "clr_r", () => { EndDrag(); world.ClearAll(); }));
+            DrawCard(b, pad, 438f, innerW, 38f, 10, false, "clr_r");
+            AddText(pad, 438f, innerW, 38f, "Clear All Weather Piles", GdiColor(246, 248, 255), fontSemi);
+            popHits.Add((pad, 438f, innerW, 38f, "clr_r", () => { EndDrag(); world.ClearAll(); }));
+
+            AddText(pad, 488f, innerW, 42f, "Tip: Scroll mouse wheel over any slider for smooth adjustments.\nFullscreen windows pile on top edge and drop when minimized/resized.", GdiColor(170, 176, 200), fontSmall, DT_CENTER);
         }
         else if (activeTab == 2) // Vehicles
         {
-            float mw2 = (PopLogicalW - 30f) / 2f;
-            DrawMiniToggle(b, 12f, 48f, mw2, 36f, "veh_on", "Snow Vehicle", world.CraneOn, () =>
+            float mw2 = (innerW - 8f) / 2f;
+            DrawMiniToggle(b, pad, 52f, mw2, 38f, "veh_on", "Snow Vehicle", world.CraneOn, () =>
             {
                 world.SetCraneEnabled(!world.CraneOn);
                 SaveSetting("snowCrane", world.CraneOn);
             });
-            DrawMiniToggle(b, 18f + mw2, 48f, mw2, 36f, "ramp_on", "Snow Ramp Jump", world.RampJumpOn, () =>
+            DrawMiniToggle(b, pad + mw2 + 8f, 52f, mw2, 38f, "ramp_on", "Snow Ramp Jump", world.RampJumpOn, () =>
             {
                 world.RampJumpOn = !world.RampJumpOn;
                 SaveSetting("rampJump", world.RampJumpOn);
             });
 
-            AddText(12f, 94f, PopLogicalW - 24f, 16f, "CHOOSE VEHICLE", GdiColor(170, 172, 188), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            AddText(pad, 102f, innerW, 15f, "CHOOSE VEHICLE", GdiColor(184, 188, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
             (VehicleKind kind, string label, (float r, float g, float bl) col)[] vehs =
             {
@@ -8567,44 +8927,39 @@ static unsafe class Program
                 (VehicleKind.CyberTruck, "Cybertruck", (0.74f, 0.78f, 0.85f)),
                 (VehicleKind.FormulaCar, "F1 Racer", (0.06f, 0.74f, 0.88f)),
             };
-            float vgapX = 8f, vgapY = 6f, vw = (PopLogicalW - 24f - vgapX * 2f) / 3f, vh = 58f;
+            float vgapX = 8f, vgapY = 8f, vw = (innerW - vgapX * 2f) / 3f, vh = 66f;
             for (int i = 0; i < vehs.Length; i++)
             {
                 int row = i / 3, col = i % 3;
-                float x = 12f + col * (vw + vgapX), y = 114f + row * (vh + vgapY);
+                float x = pad + col * (vw + vgapX), y = 122f + row * (vh + vgapY);
                 var (vk, nm, cc) = vehs[i];
                 bool act = world.Crane.Kind == vk;
                 string id = $"veh_{i}";
                 DrawCard(b, x, y, vw, vh, 10, act, id);
 
-                float mx = (x + vw * 0.5f) * scale, my = (y + 20f) * scale;
+                float mx = (x + vw * 0.5f) * scale, my = (y + 23f) * scale;
                 float bodyR = vk == VehicleKind.PoliceCar ? 0.14f : cc.r;
                 float bodyG = vk == VehicleKind.PoliceCar ? 0.16f : cc.g;
                 float bodyB = vk == VehicleKind.PoliceCar ? 0.22f : cc.bl;
-                Render.RoundRect(b, popW, popH, mx, my, 11.5f * scale, 4.2f * scale, 2.6f * scale, 0, mx, my, bodyR, bodyG, bodyB);
-                Render.RoundRect(b, popW, popH, mx - 1.5f * scale, my - 4.4f * scale, 5.8f * scale, 2.8f * scale, 1.8f * scale, 0, mx, my,
+                Render.RoundRect(b, popW, popH, mx, my, 12.5f * scale, 4.5f * scale, 2.6f * scale, 0, mx, my, bodyR, bodyG, bodyB);
+                Render.RoundRect(b, popW, popH, mx - 1.5f * scale, my - 4.8f * scale, 6.2f * scale, 2.9f * scale, 1.8f * scale, 0, mx, my,
                                  vk == VehicleKind.PoliceCar ? 0.94f : bodyR, vk == VehicleKind.PoliceCar ? 0.96f : bodyG, vk == VehicleKind.PoliceCar ? 0.99f : bodyB);
                 if (vk == VehicleKind.PoliceCar)
                 {
-                    Render.Circle(b, popW, popH, mx - 3.2f * scale, my - 7.5f * scale, 1.5f * scale, 1.0f, 0.20f, 0.22f);
-                    Render.Circle(b, popW, popH, mx + 0.4f * scale, my - 7.5f * scale, 1.5f * scale, 0.20f, 0.55f, 1.0f);
+                    Render.Circle(b, popW, popH, mx - 3.2f * scale, my - 8.0f * scale, 1.5f * scale, 1.0f, 0.20f, 0.22f);
+                    Render.Circle(b, popW, popH, mx + 0.4f * scale, my - 8.0f * scale, 1.5f * scale, 0.20f, 0.55f, 1.0f);
                 }
                 else if (vk == VehicleKind.FireTruck)
-                {
-                    Render.Line(b, popW, popH, mx - 8f * scale, my - 7.5f * scale, mx + 4f * scale, my - 7.5f * scale, 1.2f * scale, 0.88f, 0.90f, 0.94f);
-                }
+                    Render.Line(b, popW, popH, mx - 8f * scale, my - 8.0f * scale, mx + 4f * scale, my - 8.0f * scale, 1.2f * scale, 0.88f, 0.90f, 0.94f);
                 else if (vk == VehicleKind.CyberTruck)
-                {
-                    Render.Line(b, popW, popH, mx + 7f * scale, my - 1.2f * scale, mx + 11.5f * scale, my - 1.2f * scale, 1.4f * scale, 0.42f, 0.95f, 1.0f);
-                }
+                    Render.Line(b, popW, popH, mx + 7f * scale, my - 1.2f * scale, mx + 12.0f * scale, my - 1.2f * scale, 1.4f * scale, 0.42f, 0.95f, 1.0f);
                 else if (vk == VehicleKind.FormulaCar)
-                {
-                    Render.Line(b, popW, popH, mx - 12f * scale, my - 6.5f * scale, mx - 8f * scale, my - 6.5f * scale, 1.6f * scale, cc.r, cc.g, cc.bl);
-                }
-                Render.Circle(b, popW, popH, mx - 6.8f * scale, my + 4.4f * scale, 2.8f * scale, 0.12f, 0.13f, 0.16f);
-                Render.Circle(b, popW, popH, mx + 6.8f * scale, my + 4.4f * scale, 2.8f * scale, 0.12f, 0.13f, 0.16f);
+                    Render.Line(b, popW, popH, mx - 12.5f * scale, my - 7.0f * scale, mx - 8f * scale, my - 7.0f * scale, 1.6f * scale, cc.r, cc.g, cc.bl);
 
-                AddText(x, y + 34f, vw, 20f, nm, act ? GdiColor(255, 255, 255) : GdiColor(214, 216, 228), fontSmall);
+                Render.Circle(b, popW, popH, mx - 7.0f * scale, my + 4.8f * scale, 2.9f * scale, 0.12f, 0.13f, 0.16f);
+                Render.Circle(b, popW, popH, mx + 7.0f * scale, my + 4.8f * scale, 2.9f * scale, 0.12f, 0.13f, 0.16f);
+
+                AddText(x, y + 38f, vw, 22f, nm, act ? GdiColor(255, 255, 255) : GdiColor(218, 222, 236), fontSmall);
                 popHits.Add((x, y, vw, vh, id, () =>
                 {
                     world.Crane.Kind = vk;
@@ -8613,46 +8968,46 @@ static unsafe class Program
                 }));
             }
 
-            DrawCard(b, 12f, 316f, PopLogicalW - 24f, 38f, 10, false, "drop_v");
-            AddText(12f, 316f, PopLogicalW - 24f, 38f, "Re-drop Vehicle on Top Window", GdiColor(240, 242, 250), fontSemi);
-            popHits.Add((12f, 316f, PopLogicalW - 24f, 38f, "drop_v", () =>
+            DrawCard(b, pad, 352f, innerW, 40f, 10, false, "drop_v");
+            AddText(pad, 352f, innerW, 40f, "Re-drop Vehicle on Top Window", GdiColor(246, 248, 255), fontSemi);
+            popHits.Add((pad, 352f, innerW, 40f, "drop_v", () =>
             {
                 if (!world.CraneOn) { world.SetCraneEnabled(true); SaveSetting("snowCrane", true); }
                 world.Crane.SurfaceId = -1;
                 world.Crane.State = CraneState.Patrol;
             }));
 
-            AddText(12f, 364f, PopLogicalW - 24f, 22f, "Tip: Click & drag any vehicle to drop it on any app!", GdiColor(150, 152, 170), fontSmall);
+            AddText(pad, 404f, innerW, 40f, "Tip: Click & drag any vehicle right on your desktop\nand drop it onto any open app window!", GdiColor(170, 176, 200), fontSmall, DT_CENTER);
         }
-        else if (activeTab == 3) // Buddies (10 Weather Companions!)
+        else if (activeTab == 3) // Buddies
         {
-            DrawToggleRow(b, 12f, 46f, PopLogicalW - 24f, 32f, "bud_on", "Weather Companions (Pick & Drag)", world.BuddiesOn, null, () =>
+            DrawToggleRow(b, pad, 52f, innerW, 34f, "bud_on", "Weather Companions (Pick & Drag)", world.BuddiesOn, null, () =>
             {
                 world.BuddiesOn = !world.BuddiesOn;
                 SaveSetting("buddiesOn", world.BuddiesOn);
             });
 
-            DrawSegmented(b, 12f, 82f, PopLogicalW - 24f, 28f, "bud_m", new[] { "Auto (Weather)", "Manual Select" }, world.BuddiesAuto ? 0 : 1, idx =>
+            DrawSegmented(b, pad, 92f, innerW, 30f, "bud_m", new[] { "Auto (Weather)", "Manual Select" }, world.BuddiesAuto ? 0 : 1, idx =>
             {
                 world.BuddiesAuto = idx == 0;
                 SaveSetting("buddiesAuto", world.BuddiesAuto);
                 if (!world.BuddiesOn) { world.BuddiesOn = true; SaveSetting("buddiesOn", true); }
             });
 
-            DrawCard(b, 12f, 114f, PopLogicalW - 24f, 30f, 9, false, "bud_row");
-            AddText(22f, 114f, 110f, 30f, $"Count:  {world.BuddyCount} / 10", GdiColor(232, 234, 244), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawCard(b, pad, 128f, innerW, 32f, 9, false, "bud_row");
+            AddText(pad + 10f, 128f, 118f, 32f, $"Count:  {world.BuddyCount} / 10", GdiColor(238, 240, 252), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-            (string lbl, int val, float bwBtn)[] cntBtns = { ("-", -1, 26f), ("+", -2, 26f), ("0", 0, 24f), ("2", 2, 24f), ("5", 5, 24f), ("10", 10, 28f) };
-            float bx = PopLogicalW - 18f;
+            (string lbl, int val, float bwBtn)[] cntBtns = { ("-", -1, 28f), ("+", -2, 28f), ("0", 0, 26f), ("2", 2, 26f), ("5", 5, 26f), ("10", 10, 30f) };
+            float bx = pad + innerW - 6f;
             for (int i = cntBtns.Length - 1; i >= 0; i--)
             {
                 var (lbl, val, bwBtn) = cntBtns[i];
                 bx -= bwBtn;
                 bool act = val >= 0 && world.BuddyCount == val;
                 string cid = $"bc_{i}";
-                DrawCard(b, bx, 117f, bwBtn, 24f, 6, act, cid);
-                AddText(bx, 117f, bwBtn, 24f, lbl, act ? GdiColor(255, 255, 255) : GdiColor(216, 218, 232), fontSmall);
-                popHits.Add((bx, 117f, bwBtn, 24f, cid, () =>
+                DrawCard(b, bx, 132f, bwBtn, 24f, 6, act, cid);
+                AddText(bx, 132f, bwBtn, 24f, lbl, act ? GdiColor(255, 255, 255) : GdiColor(220, 224, 238), fontSmall);
+                popHits.Add((bx, 132f, bwBtn, 24f, cid, () =>
                 {
                     world.BuddyCount = val == -1 ? Math.Max(0, world.BuddyCount - 1)
                                      : (val == -2 ? Math.Min(10, world.BuddyCount + 1) : val);
@@ -8662,8 +9017,8 @@ static unsafe class Program
                 bx -= 4f;
             }
 
-            AddText(12f, 148f, PopLogicalW - 24f, 15f, world.BuddiesAuto ? "10 COMPANIONS (TAP TO PICK IN MANUAL)" : "10 COMPANIONS (TAP TO TOGGLE MULTI-SELECT)",
-                    GdiColor(170, 172, 188), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            AddText(pad, 168f, innerW, 15f, world.BuddiesAuto ? "10 COMPANIONS (TAP TO PICK IN MANUAL)" : "10 COMPANIONS (TAP TO TOGGLE MULTI-SELECT)",
+                    GdiColor(184, 188, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
             (CompanionKind kind, string name, (float r, float g, float bl) col, (float r, float g, float bl) acc)[] buddiesList =
             {
@@ -8679,11 +9034,11 @@ static unsafe class Program
                 (CompanionKind.SnowBuddy, "Snow Kid", (0.96f, 0.98f, 1.0f), (0.90f, 0.22f, 0.26f)),
             };
             var eff = world.EffectiveScene;
-            float bgapX = 8f, bgapY = 4f, bw2 = (PopLogicalW - 24f - bgapX) / 2f, bh2 = 36f;
+            float bgapX = 8f, bgapY = 5f, bw2 = (innerW - bgapX) / 2f, bh2 = 38f;
             for (int i = 0; i < buddiesList.Length; i++)
             {
                 int row = i / 2, col = i % 2;
-                float x = 12f + col * (bw2 + bgapX), y = 165f + row * (bh2 + bgapY);
+                float x = pad + col * (bw2 + bgapX), y = 186f + row * (bh2 + bgapY);
                 var (bk, nm, cc, ac) = buddiesList[i];
                 bool isActiveInAuto = world.BuddiesAuto && world.Buddies.Exists(u => u.Kind == bk);
                 bool isManualSel = !world.BuddiesAuto && (world.ManualMask & (1 << i)) != 0;
@@ -8693,24 +9048,16 @@ static unsafe class Program
 
                 bool isFly = bk is CompanionKind.Bird or CompanionKind.Butterfly;
                 float ix = (x + 22f) * scale;
-                float iy = (y + (isFly ? 18f : 27f)) * scale;
+                float iy = (y + (isFly ? 19f : 28f)) * scale;
                 Render.DrawCompanion(b, popW, popH, bk, 0, 1, world.Time * 3.2f, 0f, 0f, false,
                                      cc.r, cc.g, cc.bl, ac.r, ac.g, ac.bl, eff, world.Time, scale * 0.65f, ix, iy, world.BuddyHatsOn);
 
-                AddText(x + 42f, y, bw2 - 48f, bh2, nm, act ? GdiColor(255, 255, 255) : GdiColor(216, 218, 230), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                AddText(x + 42f, y, bw2 - 48f, bh2, nm, act ? GdiColor(255, 255, 255) : GdiColor(218, 222, 236), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
                 int bit = 1 << i;
                 popHits.Add((x, y, bw2, bh2, id, () =>
                 {
-                    if (world.BuddiesAuto)
-                    {
-                        world.BuddiesAuto = false;
-                        world.ManualMask = bit;
-                    }
-                    else
-                    {
-                        int nextMask = world.ManualMask ^ bit;
-                        if (nextMask != 0) world.ManualMask = nextMask;
-                    }
+                    if (world.BuddiesAuto) { world.BuddiesAuto = false; world.ManualMask = bit; }
+                    else { int nextMask = world.ManualMask ^ bit; if (nextMask != 0) world.ManualMask = nextMask; }
                     if (world.BuddyCount == 0) { world.BuddyCount = 2; SaveSettingRaw("buddyCount", "2"); }
                     world.BuddiesOn = true;
                     SaveSettingRaw("buddyMask", world.ManualMask.ToString());
@@ -8719,42 +9066,42 @@ static unsafe class Program
                 }));
             }
 
-            float bmw2 = (PopLogicalW - 30f) / 2f;
-            DrawMiniToggle(b, 12f, 366f, bmw2, 31f, "b_play", "Weather Play (Games)", world.BuddyPlayOn, () =>
+            float bmw2 = (innerW - 8f) / 2f;
+            DrawMiniToggle(b, pad, 404f, bmw2, 33f, "b_play", "Weather Play (Games)", world.BuddyPlayOn, () =>
             {
                 world.BuddyPlayOn = !world.BuddyPlayOn;
                 SaveSetting("buddyPlay", world.BuddyPlayOn);
             });
-            DrawMiniToggle(b, 18f + bmw2, 366f, bmw2, 31f, "b_em", "Emotes", world.BuddyEmotesOn, () =>
+            DrawMiniToggle(b, pad + bmw2 + 8f, 404f, bmw2, 33f, "b_em", "Emotes", world.BuddyEmotesOn, () =>
             {
                 world.BuddyEmotesOn = !world.BuddyEmotesOn;
                 SaveSetting("buddyEmotes", world.BuddyEmotesOn);
             });
-            DrawMiniToggle(b, 12f, 401f, bmw2, 31f, "b_ball", "Toy Ball", world.ToyBallOn, () =>
+            DrawMiniToggle(b, pad, 443f, bmw2, 33f, "b_ball", "Toy Ball", world.ToyBallOn, () =>
             {
                 world.ToyBallOn = !world.ToyBallOn;
                 SaveSetting("toyBall", world.ToyBallOn);
             });
-            DrawMiniToggle(b, 18f + bmw2, 401f, bmw2, 31f, "b_hats", "Festive Hats", world.BuddyHatsOn, () =>
+            DrawMiniToggle(b, pad + bmw2 + 8f, 443f, bmw2, 33f, "b_hats", "Festive Hats", world.BuddyHatsOn, () =>
             {
                 world.BuddyHatsOn = !world.BuddyHatsOn;
                 SaveSetting("buddyHats", world.BuddyHatsOn);
             });
 
-            AddText(12f, 438f, PopLogicalW - 24f, 24f,
+            AddText(pad, 486f, innerW, 28f,
                     !world.BuddiesOn ? "Companions are off" : (world.BuddiesAuto ? world.BuddyAutoSummary : $"Manual ({world.BuddyCount}): Drag buddies & Toy Ball!"),
-                    GdiColor(156, 158, 178), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                    GdiColor(170, 176, 200), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         }
         else // Focus
         {
-            AddText(12f, 46f, PopLogicalW - 24f, 14f, "WEATHER INTENSITY", GdiColor(170, 172, 188), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            AddText(pad, 50f, innerW, 14f, "WEATHER INTENSITY", GdiColor(184, 188, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             int amtIdx = Cfg.TargetFlakes < 340 ? 0 : (Cfg.TargetFlakes >= 660 ? 2 : 1);
-            DrawSegmented(b, 12f, 62f, PopLogicalW - 24f, 26f, "amt", new[] { "Light", "Medium", "Heavy" }, amtIdx, idx =>
+            DrawSegmented(b, pad, 68f, innerW, 28f, "amt", new[] { "Light", "Medium", "Heavy" }, amtIdx, idx =>
             {
                 Cfg.TargetFlakes = idx == 0 ? 220 : (idx == 2 ? 850 : 460);
                 SaveSettingRaw("amount", Cfg.TargetFlakes.ToString());
             });
-            DrawSlider(b, 12f, 92f, PopLogicalW - 24f, 22f, "sl_amt", "Density Slider", $"{Cfg.TargetFlakes}",
+            DrawSlider(b, pad, 102f, innerW, 26f, "sl_amt", "Density Slider", $"{Cfg.TargetFlakes}",
                        (Cfg.TargetFlakes - 120f) / 1080f, t01 =>
             {
                 int v = (int)MathF.Round(120f + t01 * 1080f);
@@ -8762,109 +9109,109 @@ static unsafe class Program
                 settings["amount"] = Cfg.TargetFlakes.ToString();
             });
 
-            DrawToggleRow(b, 12f, 118f, PopLogicalW - 24f, 29f, "dim_on", "Screen Dimmer", world.DimmerOn, null, () =>
+            DrawToggleRow(b, pad, 136f, innerW, 32f, "dim_on", "Screen Dimmer", world.DimmerOn, null, () =>
             {
                 world.DimmerOn = !world.DimmerOn;
                 SaveSetting("dimmer", world.DimmerOn);
             });
 
             int dimIdx = world.DimmerStrength <= 0.25f ? 0 : (world.DimmerStrength >= 0.45f ? 2 : 1);
-            DrawSegmented(b, 12f, 151f, PopLogicalW - 24f, 25f, "diml", new[] { "Soft 20%", "Medium 35%", "Deep 55%" }, dimIdx, idx =>
+            DrawSegmented(b, pad, 174f, innerW, 28f, "diml", new[] { "Soft 20%", "Medium 35%", "Deep 55%" }, dimIdx, idx =>
             {
                 world.DimmerStrength = idx == 0 ? 0.20f : (idx == 2 ? 0.55f : 0.35f);
                 if (!world.DimmerOn) { world.DimmerOn = true; SaveSetting("dimmer", true); }
                 SaveSettingRaw("dimLevel", idx.ToString());
             });
 
-            float mw2 = (PopLogicalW - 30f) / 2f;
-            DrawMiniToggle(b, 12f, 182f, mw2, 32f, "lw_on", "Live Weather", liveWeatherOn, () =>
+            AddText(pad, 212f, innerW, 14f, "AUDIO, AUTOMATION & DISPLAY", GdiColor(184, 188, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            float mw2 = (innerW - 8f) / 2f;
+            DrawMiniToggle(b, pad, 230f, mw2, 33f, "lw_on", "Live Weather", liveWeatherOn, () =>
             {
                 liveWeatherOn = !liveWeatherOn;
                 SaveSetting("liveWeather", liveWeatherOn);
                 if (liveWeatherOn) TriggerLiveWeatherFetch();
                 else lock (lwLock) liveWeatherLabel = "Live Weather: Off";
             });
-            DrawMiniToggle(b, 18f + mw2, 182f, mw2, 32f, "snd_on", "Cozy Sound", soundOn, () =>
+            DrawMiniToggle(b, pad + mw2 + 8f, 230f, mw2, 33f, "snd_on", "Cozy Sound", soundOn, () =>
             {
                 soundOn = !soundOn;
                 SaveSetting("cozySound", soundOn);
                 CozySound.Sync(soundOn && !paused && !fsPaused, world.WallpaperScene);
             });
-            DrawMiniToggle(b, 12f, 219f, mw2, 32f, "fs_on", "FS Auto-Pause", autoPauseFsOn, () =>
+            DrawMiniToggle(b, pad, 269f, mw2, 33f, "fs_on", "FS Auto-Pause", autoPauseFsOn, () =>
             {
                 autoPauseFsOn = !autoPauseFsOn;
                 SaveSetting("autoPauseFs", autoPauseFsOn);
                 if (!autoPauseFsOn && fsPaused) { fsPaused = false; ShowWindow(overlay, paused ? SW_HIDE : SW_SHOWNOACTIVATE); }
             });
-            DrawMiniToggle(b, 18f + mw2, 219f, mw2, 32f, "hk_on", "Ctrl+Shift+W", hotkeyOn, () =>
+            DrawMiniToggle(b, pad + mw2 + 8f, 269f, mw2, 33f, "hk_on", "Ctrl+Shift+W", hotkeyOn, () =>
             {
                 hotkeyOn = !hotkeyOn;
                 SaveSetting("hotkeyOn", hotkeyOn);
                 SyncHotkey();
             });
-            DrawMiniToggle(b, 12f, 256f, mw2, 32f, "wp_on", "4K Wallpapers", sceneWallpaperOn, () =>
+            DrawMiniToggle(b, pad, 308f, mw2, 33f, "wp_on", "4K Wallpapers", sceneWallpaperOn, () =>
             {
                 sceneWallpaperOn = !sceneWallpaperOn;
                 SaveSetting("sceneWallpaper", sceneWallpaperOn);
                 SyncSceneWallpaper(force: true);
             });
-            DrawMiniToggle(b, 18f + mw2, 256f, mw2, 32f, "mm_on", "Multi-Monitor", multiMonitorOn, () =>
+            DrawMiniToggle(b, pad + mw2 + 8f, 308f, mw2, 33f, "mm_on", "Multi-Monitor", multiMonitorOn, () =>
             {
                 multiMonitorOn = !multiMonitorOn;
                 SaveSetting("multiMon", multiMonitorOn);
                 ApplyOverlayBounds(resizeWorld: true);
             });
 
-            // 25:00 Focus Timer + Refresh rate
             int mins = Math.Max(0, (int)MathF.Ceiling(focusRemainingSec)) / 60;
             int secs = Math.Max(0, (int)MathF.Ceiling(focusRemainingSec)) % 60;
             string timerTxt = focusTimerRunning ? $"Stop Timer ({mins:D2}:{secs:D2})" : "Focus 25:00 Timer";
-            DrawCard(b, 12f, 293f, mw2, 32f, 9, focusTimerRunning, "f_tmr");
-            AddText(12f, 293f, mw2, 32f, timerTxt, focusTimerRunning ? GdiColor(255, 255, 255) : GdiColor(232, 234, 246), fontSmall);
-            popHits.Add((12f, 293f, mw2, 32f, "f_tmr", () =>
+            DrawCard(b, pad, 347f, mw2, 33f, 9, focusTimerRunning, "f_tmr");
+            AddText(pad, 347f, mw2, 33f, timerTxt, focusTimerRunning ? GdiColor(255, 255, 255) : GdiColor(232, 234, 246), fontSmall);
+            popHits.Add((pad, 347f, mw2, 33f, "f_tmr", () =>
             {
                 if (focusTimerRunning) focusTimerRunning = false;
                 else { focusRemainingSec = 25 * 60f; focusTimerRunning = true; }
             }));
 
-            DrawMiniToggle(b, 18f + mw2, 293f, mw2, 32f, "hz_tog", "144 Hz Smooth", highRefresh144, () =>
+            DrawMiniToggle(b, pad + mw2 + 8f, 347f, mw2, 33f, "hz_tog", "144 Hz Smooth", highRefresh144, () =>
             {
                 highRefresh144 = !highRefresh144;
                 SaveSetting("hz144", highRefresh144);
                 UpdateTimerResolution();
             });
 
-            DrawToggleRow(b, 12f, 330f, PopLogicalW - 24f, 30f, "pause", "Pause All Effects", paused, null, ToggleUserPause);
+            DrawToggleRow(b, pad, 388f, innerW, 32f, "pause", "Pause All Effects", paused, null, ToggleUserPause);
 
             bool recentlySaved = clock.Elapsed.TotalSeconds < statusNoticeUntil;
-            DrawCard(b, 12f, 366f, mw2, 32f, 9, recentlySaved, "f_save");
-            AddText(12f, 366f, mw2, 32f, "Save Permanent", recentlySaved ? GdiColor(255, 255, 255) : GdiColor(156, 232, 186), fontSemi);
-            popHits.Add((12f, 366f, mw2, 32f, "f_save", () => SaveAllCurrentSettings()));
+            DrawCard(b, pad, 428f, mw2, 35f, 9, recentlySaved, "f_save");
+            AddText(pad, 428f, mw2, 35f, "Save Permanent", recentlySaved ? GdiColor(255, 255, 255) : GdiColor(156, 232, 186), fontSemi);
+            popHits.Add((pad, 428f, mw2, 35f, "f_save", () => SaveAllCurrentSettings()));
 
-            DrawCard(b, 18f + mw2, 366f, mw2, 32f, 9, false, "f_def");
-            AddText(18f + mw2, 366f, mw2, 32f, "Best Default", GdiColor(170, 206, 255), fontSemi);
-            popHits.Add((18f + mw2, 366f, mw2, 32f, "f_def", () => ApplyBestDefaults()));
+            DrawCard(b, pad + mw2 + 8f, 428f, mw2, 35f, 9, false, "f_def");
+            AddText(pad + mw2 + 8f, 428f, mw2, 35f, "Best Default", GdiColor(170, 206, 255), fontSemi);
+            popHits.Add((pad + mw2 + 8f, 428f, mw2, 35f, "f_def", () => ApplyBestDefaults()));
 
-            float bw3 = (PopLogicalW - 36f) / 3f;
-            DrawCard(b, 12f, 404f, bw3, 32f, 10, false, "f_clr");
-            AddText(12f, 404f, bw3, 32f, "Clear Snow", GdiColor(235, 237, 245), fontSmall);
-            popHits.Add((12f, 404f, bw3, 32f, "f_clr", () => { EndDrag(); world.ClearAll(); }));
+            float bw3 = (innerW - 12f) / 3f;
+            DrawCard(b, pad, 471f, bw3, 34f, 10, false, "f_clr");
+            AddText(pad, 471f, bw3, 34f, "Clear Snow", GdiColor(235, 237, 245), fontSmall);
+            popHits.Add((pad, 471f, bw3, 34f, "f_clr", () => { EndDrag(); world.ClearAll(); }));
 
-            DrawCard(b, 18f + bw3, 404f, bw3, 32f, 10, false, "f_hlp");
-            AddText(18f + bw3, 404f, bw3, 32f, "How to Play", GdiColor(235, 237, 245), fontSmall);
-            popHits.Add((18f + bw3, 404f, bw3, 32f, "f_hlp", () => { HidePopup(); ShowGuide(); }));
+            DrawCard(b, pad + bw3 + 6f, 471f, bw3, 34f, 10, false, "f_hlp");
+            AddText(pad + bw3 + 6f, 471f, bw3, 34f, "How to Play", GdiColor(235, 237, 245), fontSmall);
+            popHits.Add((pad + bw3 + 6f, 471f, bw3, 34f, "f_hlp", () => { HidePopup(); ShowGuide(); }));
 
-            DrawCard(b, 24f + bw3 * 2, 404f, bw3, 32f, 10, false, "f_quit");
-            AddText(24f + bw3 * 2, 404f, bw3, 32f, "Quit", GdiColor(255, 130, 140), fontSemi);
-            popHits.Add((24f + bw3 * 2, 404f, bw3, 32f, "f_quit", () => { HidePopup(); Quit(); }));
+            DrawCard(b, pad + (bw3 + 6f) * 2f, 471f, bw3, 34f, 10, false, "f_quit");
+            AddText(pad + (bw3 + 6f) * 2f, 471f, bw3, 34f, "Quit", GdiColor(255, 130, 140), fontSemi);
+            popHits.Add((pad + (bw3 + 6f) * 2f, 471f, bw3, 34f, "f_quit", () => { HidePopup(); Quit(); }));
 
             string lwCopy;
             lock (lwLock) lwCopy = liveWeatherLabel;
             string footTxt = clock.Elapsed.TotalSeconds < statusNoticeUntil && !string.IsNullOrEmpty(statusNotice)
                 ? statusNotice
                 : (liveWeatherOn ? lwCopy : (hotkeyOn ? "Hotkey: Ctrl+Shift+W  •  Click desktop for bursts" : "Click desktop for bursts  •  Drag buds & ball!"));
-            AddText(12f, 444f, PopLogicalW - 24f, 24f, footTxt,
-                    clock.Elapsed.TotalSeconds < statusNoticeUntil ? GdiColor(156, 236, 188) : GdiColor(154, 156, 176),
+            AddText(pad, 514f, innerW, 24f, footTxt,
+                    clock.Elapsed.TotalSeconds < statusNoticeUntil ? GdiColor(156, 236, 188) : GdiColor(170, 176, 200),
                     fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         }
 
@@ -8895,6 +9242,7 @@ static unsafe class Program
         DestroyWindow(popup);
         DestroyWindow(overlay);
         DestroyWindow(tray);
+        if (gdipToken != IntPtr.Zero) { try { GdiplusShutdown(gdipToken); } catch { } gdipToken = IntPtr.Zero; }
         PostQuitMessage(0);
     }
 }
