@@ -31,19 +31,23 @@ Drop live snow, translucent aqua rainwater, thunderstorms, lightning, aurora bor
 
 ## 🚀 Installation Guide (3 Ways)
 
-### Option 1: Zero-Install Portable Package (Recommended for Any PC)
-No `.NET` SDK or runtime installation is needed.
+### Option 1: Direct Run From Repository Root
+1. Clone or download this repository.
+2. Keep the root **`WinterIsComing.exe`** (`~403 KB`) alongside the root **`wallpapers/`** folder.
+3. Make sure **.NET 8 Desktop Runtime (x64)** is installed on Windows.
+4. Double-click **`WinterIsComing.exe`**.
 
-1. Clone or download this repository (or grab the **`send exe/`** folder).
-2. Keep **`send exe/WinterIsComing.exe`** (`~35 MB`) and the **`send exe/wallpapers/`** folder together inside the **exact same folder**.
-3. Double-click **`WinterIsComing.exe`**.
+### Option 2: Build a Zero-Install Portable Single-File EXE
+Requires the [.NET 8 SDK](https://dotnet.microsoft.com/download) once on your build PC — the resulting EXE runs on any Windows 10/11 PC with **zero `.NET` installation**:
 
-### Option 2: Lightweight Executable (Requires .NET 8 Desktop Runtime)
-1. Install **.NET 8 Desktop Runtime (x64)** on Windows if not already installed.
-2. Keep the root **`WinterIsComing.exe`** (`~391 KB`) alongside the root **`wallpapers/`** folder.
-3. Double-click **`WinterIsComing.exe`**.
+```powershell
+cd WINTER_IS_COMING-main/windows
+dotnet publish WinterIsComing.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -o bin/pub_portable
+```
 
-### Option 3: Build & Run From Source
+Copy **`bin/pub_portable/WinterIsComing.exe`** together with the root **`wallpapers/`** folder into any folder or ZIP.
+
+### Option 3: Build & Run Directly From Source
 Requires the [.NET 8 SDK](https://dotnet.microsoft.com/download).
 
 ```powershell
@@ -175,12 +179,12 @@ All user preferences are automatically stored in a clean `key=value` configurati
 
 ## 📤 How to Share With Friends
 
-Want to send WinterIsComing to someone else?
-1. Compress the entire **`send exe/`** folder into a `.zip` file (`send exe.zip`).
-2. Inside the archive, keep both **`WinterIsComing.exe`** (`35 MB`) and **`wallpapers/`** (`13` folders) together.
-3. Tell them: **Extract the ZIP and double-click `WinterIsComing.exe`** — no installer, admin rights, or `.NET` download needed!
+Want to share WinterIsComing so someone else can run it with zero setup?
+1. Publish the self-contained single-file EXE using Option 2 above (`dotnet publish ... --self-contained true -p:PublishSingleFile=true`).
+2. Put that built **`WinterIsComing.exe`** and the root **`wallpapers/`** folder (`13` weather folders) together in a folder and compress it into a `.zip`.
+3. Tell them: **Extract the ZIP and double-click `WinterIsComing.exe`** — no `.NET` install or admin rights needed!
 
-*(Full quick instructions are also included right inside [`send exe/HOW_TO_USE.txt`](send%20exe/HOW_TO_USE.txt).)*
+*(Or if their PC already has .NET 8 Desktop Runtime, simply zip root `WinterIsComing.exe` + `wallpapers/` directly.)*
 
 ---
 
@@ -194,7 +198,7 @@ Requires **.NET 8 SDK**:
 cd WINTER_IS_COMING-main/windows
 dotnet run -c Release
 
-# Build lightweight EXE (~391 KB, uses installed .NET 8 Desktop Runtime)
+# Build lightweight EXE (~403 KB, uses installed .NET 8 Desktop Runtime)
 dotnet publish WinterIsComing.csproj -c Release -r win-x64 --no-self-contained -p:PublishSingleFile=true -o bin/pub_thin
 
 # Build self-contained portable EXE (~35 MB, runs anywhere without .NET installed)
