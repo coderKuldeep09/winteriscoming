@@ -132,7 +132,7 @@ sealed class Pile
     public readonly float[] L, LeafCaps;      // current autumn leaf / blossom petal drift height
     public readonly float[] A, AmbCaps;       // current themed weather surface deposit height
     public readonly bool[] Occ;               // column hidden behind a window in front
-    public bool Dirty, WaterDirty, LeafDirty, LeafIsPink, AmbDirty, HangDown;
+    public bool Dirty, WaterDirty, LeafDirty, LeafIsPink, AmbDirty, HangDown, IsTaskbar;
     public SceneKind AmbKind = SceneKind.Off;
     public float VisualAnchorY => HangDown ? MathF.Max(0f, TopY) : TopY;
 
@@ -625,8 +625,10 @@ sealed class SnowWorld
     public readonly Dictionary<long, Pile> Piles = new();
     readonly Dictionary<long, Win> lastRect = new();
     public List<Win> Order = new();              // windows from front to back
-    public Pile Ground;
-    public bool GroundIsTaskbar;
+    public readonly List<Pile> Grounds = new();
+    public Pile Ground => Grounds.Count > 0 ? Grounds[0] : null;
+    public bool GroundIsTaskbar => Ground?.IsTaskbar ?? false;
+    public readonly record struct GroundSpan(float MinX, float Width, float TopY, bool IsTaskbar);
     float pollAcc, t;
     const long GroundId = -2, BurstId = -3;
 
@@ -735,14 +737,59 @@ sealed class SnowWorld
     {
         W = w; H = h;
         ResetGround(h, false);
+        pollAcc = Cfg.PollInterval;
     }
+
+    public Pile GroundFor(float x, float y = float.MaxValue)
+    {
+        if (Grounds.Count == 0) return null;
+        if (Grounds.Count == 1) return Grounds[0];
+        Pile best = null;
+        float bestTop = float.MaxValue;
+        for (int i = 0; i < Grounds.Count; i++)
+        {
+            var g = Grounds[i];
+            if (x >= g.MinX && x < g.MinX + g.Width)
+            {
+                if (g.TopY >= y - 16f && g.TopY < bestTop) { best = g; bestTop = g.TopY; }
+            }
+        }
+        if (best != null) return best;
+        Pile fallback = null;
+        float bestDist = float.MaxValue;
+        for (int i = 0; i < Grounds.Count; i++)
+        {
+            var g = Grounds[i];
+            float d = x < g.MinX ? g.MinX - x : (x >= g.MinX + g.Width ? x - (g.MinX + g.Width) : 0f);
+            if (d < bestDist) { bestDist = d; fallback = g; }
+        }
+        return fallback ?? Grounds[0];
+    }
+
+    public Pile GroundForX(float x) => GroundFor(x);
 
     void ResetGround(float top, bool taskbar)
     {
-        foreach (var b in Balls) if (Ground != null && b.Pile == Ground) b.Drop(0, 0);
-        if (Ground != null) Release(Ground, 0, 0, GroundId);
-        GroundIsTaskbar = taskbar;
-        Ground = new Pile(0, top, W, taskbar ? Cfg.TaskbarPileMax : Cfg.GroundPileMax, LayerScale);
+        ResetGrounds(new List<GroundSpan> { new(0f, W, top, taskbar) });
+    }
+
+    void ResetGrounds(List<GroundSpan> spans)
+    {
+        if (spans == null || spans.Count == 0) spans = new List<GroundSpan> { new(0f, W, H, false) };
+        foreach (var b in Balls)
+        {
+            if (b.Pile != null && Grounds.Contains(b.Pile)) b.Drop(0, 0);
+        }
+        for (int i = 0; i < Grounds.Count; i++) Release(Grounds[i], 0, 0, GroundId);
+        Grounds.Clear();
+        for (int i = 0; i < spans.Count; i++)
+        {
+            var sp = spans[i];
+            Grounds.Add(new Pile(sp.MinX, sp.TopY, sp.Width, sp.IsTaskbar ? Cfg.TaskbarPileMax : Cfg.GroundPileMax, LayerScale)
+            {
+                IsTaskbar = sp.IsTaskbar
+            });
+        }
     }
 
     public void SetLayerLevel(int level)
@@ -761,14 +808,14 @@ sealed class SnowWorld
 
     void ApplyCurrentLayerScale()
     {
-        Ground?.ApplyLayerScale(CustomLayerScale);
+        for (int i = 0; i < Grounds.Count; i++) Grounds[i].ApplyLayerScale(CustomLayerScale);
         foreach (var p in Piles.Values) p.ApplyLayerScale(CustomLayerScale);
     }
 
     public void ClearAll()
     {
         foreach (var p in Piles.Values) p.Clear();
-        Ground.Clear();
+        for (int i = 0; i < Grounds.Count; i++) Grounds[i].Clear();
         Balls.Clear();
         Ripples.Clear();
         Footprints.Clear();
@@ -1172,7 +1219,8 @@ sealed class SnowWorld
                 break;
             case SceneKind.Fireworks:
             {
-                InitRocket(f, Rnd.F(W * 0.08f, W * 0.92f), (Ground?.TopY ?? H) - 4f);
+                float rx = Rnd.F(W * 0.08f, W * 0.92f);
+                InitRocket(f, rx, (GroundForX(rx)?.TopY ?? H) - 4f);
                 if (hasWind || hasStorm) f.Vx += (hasWind ? 70f : 38f);
                 break;
             }
@@ -1704,11 +1752,15 @@ sealed class SnowWorld
         if (dist2 < 0.25f) return;
 
         // 2. Sweep accumulated snow, water puddles, and leaf piles on taskbar & visible window tops
-        float gReach = MathF.Max(26f, Ground.MaxH + 12f);
-        if (GroundIsTaskbar && my <= Ground.TopY + 10 && my >= Ground.TopY - gReach)
+        var hg = GroundFor(mx, my);
+        if (hg != null && hg.IsTaskbar)
         {
-            SweepSurface(Ground, GroundId, mx, my, mdx, mdy, dt);
-            return;
+            float gReach = MathF.Max(26f, hg.MaxH + 12f);
+            if (my <= hg.TopY + 10 && my >= hg.TopY - gReach)
+            {
+                SweepSurface(hg, GroundId, mx, my, mdx, mdy, dt);
+                return;
+            }
         }
         foreach (var w in Order)
         {
@@ -1726,7 +1778,7 @@ sealed class SnowWorld
             }
             if (w.Contains(mx, my)) return;
         }
-        if (!GroundIsTaskbar) SweepSurface(Ground, GroundId, mx, my, mdx, mdy, dt);
+        if (hg != null && !hg.IsTaskbar) SweepSurface(hg, GroundId, mx, my, mdx, mdy, dt);
     }
 
     // Turn any accumulated weather surface (snow, pooled rainwater, leaves, blossoms, aurora/stars/confetti/etc.) into falling cascades into lower windows & taskbar
@@ -1837,13 +1889,14 @@ sealed class SnowWorld
     {
         if (!ClickBurstOn || IsPointInWindow(mx, my)) return;
         // Interactive puddle splash wave if clicking right over a water puddle on ground or window edge
-        if (Ground != null && MathF.Abs(Ground.TopY - my) < 22f)
+        var cg = GroundFor(mx, my);
+        if (cg != null && MathF.Abs(cg.TopY - my) < 22f)
         {
-            int gc = Ground.Col(mx);
-            if (gc >= 0 && !Ground.Occ[gc] && Ground.W[gc] > 0.18f)
+            int gc = cg.Col(mx);
+            if (gc >= 0 && !cg.Occ[gc] && cg.W[gc] > 0.18f)
             {
-                Ground.WaveImpulse(gc, 0.90f);
-                SpawnSplash(mx, Ground.TopY - Ground.W[gc], 0.92f, 0.96f, 0.99f, 8, 22f, addRipple: true, waterSplash: true);
+                cg.WaveImpulse(gc, 0.90f);
+                SpawnSplash(mx, cg.TopY - cg.W[gc], 0.92f, 0.96f, 0.99f, 8, 22f, addRipple: true, waterSplash: true);
             }
         }
         foreach (var kv in Piles)
@@ -1994,7 +2047,7 @@ sealed class SnowWorld
         Emotes.Add(new EmoteBubble { X = x + Rnd.F(-4f, 4f), Y = y, Vy = -Rnd.F(18f, 28f), Age = 0, MaxAge = 1.35f, Kind = kind, R = r, G = g, B = b });
     }
 
-    public void Update(float dt, Func<List<Win>> readWindows, Func<float?> readTaskbarTop, float mx, float my)
+    public void Update(float dt, Func<List<Win>> readWindows, Func<List<GroundSpan>> readGrounds, float mx, float my)
     {
         t += dt;
         MouseX = mx; MouseY = my;
@@ -2034,7 +2087,8 @@ sealed class SnowWorld
         else CometLife = 0f;
 
         // Campfire sparks
-        if (CampfireOn && Ground != null && (HasWeather(SceneKind.Snow) || HasWeather(SceneKind.Stars) || HasWeather(SceneKind.Aurora) || HasWeather(SceneKind.Fireflies) || HasWeather(SceneKind.Leaves)))
+        var fireGround = GroundForX(CampfireX);
+        if (CampfireOn && fireGround != null && (HasWeather(SceneKind.Snow) || HasWeather(SceneKind.Stars) || HasWeather(SceneKind.Aurora) || HasWeather(SceneKind.Fireflies) || HasWeather(SceneKind.Leaves)))
         {
             CampfireX = Math.Clamp(CampfireX, 72f, MathF.Max(72f, W - 72f));
             if (Rnd.F(0, 1) < 0.22f && Flakes.Count < ParticleCap)
@@ -2044,7 +2098,7 @@ sealed class SnowWorld
                 f.Resting = false; f.RestSurfaceId = -1; f.InFront = false; f.Layer = 2; f.Kind = SceneKind.Fireflies;
                 f.Size = Rnd.F(1.2f, 2.2f); f.Alpha = 0.92f;
                 f.R = 1.0f; f.G = Rnd.F(0.45f, 0.85f); f.B = 0.14f;
-                f.X = CampfireX + Rnd.F(-8f, 8f); f.Y = Ground.TopY - 6f;
+                f.X = CampfireX + Rnd.F(-8f, 8f); f.Y = fireGround.TopY - 6f;
                 f.Vx = Rnd.F(-16f, 16f); f.Vy = -Rnd.F(28f, 60f);
                 f.Life = Rnd.F(0.45f, 0.95f); f.MaxLife = f.Life;
             }
@@ -2073,7 +2127,7 @@ sealed class SnowWorld
         pollAcc += dt;
         if (pollAcc >= Cfg.PollInterval)
         {
-            PollWindows(pollAcc, readWindows(), readTaskbarTop());
+            PollWindows(pollAcc, readWindows(), readGrounds());
             pollAcc = 0;
         }
         StepFlakes(dt);
@@ -2101,7 +2155,7 @@ sealed class SnowWorld
                 }
             }
         }
-        Ground.RelaxWater(dt, wNormFlow);
+        for (int gi = 0; gi < Grounds.Count; gi++) Grounds[gi].RelaxWater(dt, wNormFlow);
         if (dragBall != null) StepDrag(dragBall, dt, mx, my);
         else if (!CraneDragging)
         {
@@ -2188,8 +2242,9 @@ sealed class SnowWorld
 
     void StepToyBall(float dt, float mx, float my)
     {
-        if (!ToyBallOn || Ground == null) { draggingToyBall = Ball.Dragging = false; return; }
-        if (Ball.X <= 0f) { Ball.X = Math.Clamp(W * 0.62f, 40f, W - 40f); Ball.Y = Ground.TopY - Ball.R; }
+        var tg = GroundFor(Ball.X > 0f ? Ball.X : W * 0.62f, Ball.Y);
+        if (!ToyBallOn || tg == null) { draggingToyBall = Ball.Dragging = false; return; }
+        if (Ball.X <= 0f) { Ball.X = Math.Clamp(W * 0.62f, 40f, W - 40f); tg = GroundForX(Ball.X) ?? tg; Ball.Y = tg.TopY - Ball.R; }
         if (Ball.Dragging)
         {
             float tx = Math.Clamp(mx, 18f, W - 18f);
@@ -2203,7 +2258,7 @@ sealed class SnowWorld
             Ball.X = tx; Ball.Y = ty;
             return;
         }
-        float floorY = Ground.TopY - Ball.R;
+        float floorY = tg.TopY - Ball.R;
         if (StrongWindActive)
         {
             float windPush = CurrentWind * (Ball.Y < floorY - 2f ? 0.65f : 0.36f);
@@ -2222,11 +2277,11 @@ sealed class SnowWorld
             if (bounceSplash)
             {
                 Ball.Vy = -MathF.Abs(Ball.Vy) * 0.58f;
-                int tcol = Ground.Col(Ball.X);
-                if (tcol >= 0 && !Ground.Occ[tcol] && Ground.W[tcol] > 0.25f)
+                int tcol = tg.Col(Ball.X);
+                if (tcol >= 0 && !tg.Occ[tcol] && tg.W[tcol] > 0.25f)
                 {
-                    Ground.WaveImpulse(tcol, Math.Clamp(MathF.Abs(Ball.Vy) * 0.0045f, 0.30f, 1.25f));
-                    SpawnSplash(Ball.X, Ground.TopY - Ground.W[tcol], 0.92f, 0.96f, 0.99f, 6, 20f, addRipple: true, waterSplash: true);
+                    tg.WaveImpulse(tcol, Math.Clamp(MathF.Abs(Ball.Vy) * 0.0045f, 0.30f, 1.25f));
+                    SpawnSplash(Ball.X, tg.TopY - tg.W[tcol], 0.92f, 0.96f, 0.99f, 6, 20f, addRipple: true, waterSplash: true);
                 }
             }
             else Ball.Vy = 0f;
@@ -2235,12 +2290,25 @@ sealed class SnowWorld
         }
     }
 
-    void PollWindows(float dt, List<Win> wins, float? taskbarTop)
+    void PollWindows(float dt, List<Win> wins, List<GroundSpan> spans)
     {
-        // Taskbar at the bottom: the snow on the "ground" sits on top of it
-        float groundTop = taskbarTop ?? H;
-        bool taskbar = taskbarTop.HasValue;
-        if (MathF.Abs(groundTop - Ground.TopY) > 1 || taskbar != GroundIsTaskbar) ResetGround(groundTop, taskbar);
+        // Per-monitor taskbar / screen-bottom ledges
+        if (spans == null || spans.Count == 0) spans = new List<GroundSpan> { new(0f, W, H, false) };
+        bool groundsChanged = spans.Count != Grounds.Count;
+        if (!groundsChanged)
+        {
+            for (int i = 0; i < spans.Count; i++)
+            {
+                var sp = spans[i]; var g = Grounds[i];
+                if (MathF.Abs(sp.MinX - g.MinX) > 1f || MathF.Abs(sp.Width - g.Width) > 1f ||
+                    MathF.Abs(sp.TopY - g.TopY) > 1f || sp.IsTaskbar != g.IsTaskbar)
+                {
+                    groundsChanged = true;
+                    break;
+                }
+            }
+        }
+        if (groundsChanged) ResetGrounds(spans);
 
         // Closed / minimized windows: their snow just falls
         var alive = new HashSet<long>();
@@ -2326,9 +2394,12 @@ sealed class SnowWorld
 
         ComputeOcclusion();
         foreach (var p in Piles.Values) { p.Relax(); p.RelaxLeaves(); p.RelaxAmbient(); }
-        Ground.Relax();
-        Ground.RelaxLeaves();
-        Ground.RelaxAmbient();
+        for (int gi = 0; gi < Grounds.Count; gi++)
+        {
+            Grounds[gi].Relax();
+            Grounds[gi].RelaxLeaves();
+            Grounds[gi].RelaxAmbient();
+        }
     }
 
     // Parts of a window top hidden behind a front window get no accumulation and aren't drawn
@@ -2347,15 +2418,19 @@ sealed class SnowWorld
             }
         }
         // The taskbar is always in front of windows; the plain screen bottom is not
-        for (int c = 0; c < Ground.Count; c++)
+        for (int gi = 0; gi < Grounds.Count; gi++)
         {
-            bool o = false;
-            if (!GroundIsTaskbar)
+            var g = Grounds[gi];
+            for (int c = 0; c < g.Count; c++)
             {
-                float x = Ground.ColX(c), y = Ground.TopY - 1;
-                foreach (var w in Order) if (w.Contains(x, y)) { o = true; break; }
+                bool o = false;
+                if (!g.IsTaskbar)
+                {
+                    float x = g.ColX(c), y = g.TopY - 1;
+                    foreach (var w in Order) if (w.Contains(x, y)) { o = true; break; }
+                }
+                if (o != g.Occ[c]) { g.Occ[c] = o; if (o) { g.H[c] = 0; g.W[c] = 0; g.L[c] = 0; g.A[c] = 0; } g.Dirty = true; g.WaterDirty = true; g.LeafDirty = true; g.AmbDirty = true; }
             }
-            if (o != Ground.Occ[c]) { Ground.Occ[c] = o; if (o) { Ground.H[c] = 0; Ground.W[c] = 0; Ground.L[c] = 0; Ground.A[c] = 0; } Ground.Dirty = true; Ground.WaterDirty = true; Ground.LeafDirty = true; Ground.AmbDirty = true; }
         }
     }
 
@@ -2380,13 +2455,13 @@ sealed class SnowWorld
         {
             float evap = (hasSun ? 0.32f : 0.10f) * dt;
             foreach (var p in Piles.Values) p.EvaporateWater(evap);
-            Ground.EvaporateWater(evap);
+            for (int gi = 0; gi < Grounds.Count; gi++) Grounds[gi].EvaporateWater(evap);
         }
         else if (hasSun)
         {
             // Sunshower evaporation gently vaporizes excess puddles
             foreach (var p in Piles.Values) p.EvaporateWater(0.06f * dt);
-            Ground.EvaporateWater(0.06f * dt);
+            for (int gi = 0; gi < Grounds.Count; gi++) Grounds[gi].EvaporateWater(0.06f * dt);
         }
         if (!hasLeaves && !hasBlossoms)
         {
@@ -2718,19 +2793,20 @@ sealed class SnowWorld
                 // Then the taskbar / bottom of the screen
                 if (!gone && !((f.Clump || isLeaf || isWaterDrop) && f.IgnoreId == GroundId && t < f.IgnoreUntil))
                 {
-                    int c = Ground.Col(f.X);
-                    if (c >= 0 && f.Y > Ground.Surface(c))
+                    var fg = GroundFor(f.X, f.Y);
+                    int c = fg != null ? fg.Col(f.X) : -1;
+                    if (fg != null && c >= 0 && f.Y > fg.Surface(c))
                     {
-                        if (!Ground.Occ[c])
+                        if (!fg.Occ[c])
                         {
-                            hitWaterDepth = Ground.W[c];
-                            float gain = GroundIsTaskbar ? Cfg.TaskbarGain : 1;
-                            if (pilesSnow) Ground.Add(c, (f.Clump ? 1.6f : f.Size * 0.12f) * gain);
-                            else if (isRain) Ground.AddWater(c, (isWaterDrop ? 0.72f : (f.Kind == SceneKind.Storm ? 0.52f : 0.34f)) * gain * MathF.Max(1f, MathF.Sqrt(LayerScale)));
-                            else if (isLeaf) Ground.AddLeaf(c, (f.Clump ? 1.15f : 0.68f) * gain, f.Kind == SceneKind.Blossoms);
-                            else if (isAmb) Ground.AddAmbient(c, (f.Clump ? 0.95f : (f.Kind == SceneKind.Confetti ? 0.54f : 0.40f)) * gain, f.Kind);
+                            hitWaterDepth = fg.W[c];
+                            float gain = fg.IsTaskbar ? Cfg.TaskbarGain : 1;
+                            if (pilesSnow) fg.Add(c, (f.Clump ? 1.6f : f.Size * 0.12f) * gain);
+                            else if (isRain) fg.AddWater(c, (isWaterDrop ? 0.72f : (f.Kind == SceneKind.Storm ? 0.52f : 0.34f)) * gain * MathF.Max(1f, MathF.Sqrt(LayerScale)));
+                            else if (isLeaf) fg.AddLeaf(c, (f.Clump ? 1.15f : 0.68f) * gain, f.Kind == SceneKind.Blossoms);
+                            else if (isAmb) fg.AddAmbient(c, (f.Clump ? 0.95f : (f.Kind == SceneKind.Confetti ? 0.54f : 0.40f)) * gain, f.Kind);
                             hitSurfaceId = GroundId;
-                            hitY = Ground.Surface(c);
+                            hitY = fg.Surface(c);
                         }
                         gone = true;
                     }
@@ -3081,17 +3157,18 @@ sealed class SnowWorld
             var p = b.Pile;
             if (MathF.Abs(mx - b.X) < b.R + 18 && my <= p.TopY + 10 && my >= p.TopY - 2 * b.R - 14) return p;
         }
-        if (GroundIsTaskbar)
+        var mg = GroundFor(mx, my);
+        if (mg != null && mg.IsTaskbar)
         {
-            if (MouseOver(Ground, mx, my)) return Ground;
-            if (my >= Ground.TopY) return null;              // over the taskbar itself
+            if (MouseOver(mg, mx, my)) return mg;
+            if (my >= mg.TopY) return null;              // over the taskbar itself
         }
         foreach (var w in Order)
         {
             if (Piles.TryGetValue(w.Id, out var p) && MouseOver(p, mx, my)) return p;
             if (w.Contains(mx, my)) return null;             // over a window's content
         }
-        if (!GroundIsTaskbar && MouseOver(Ground, mx, my)) return Ground;
+        if (mg != null && !mg.IsTaskbar && MouseOver(mg, mx, my)) return mg;
         return null;
     }
 
@@ -3300,8 +3377,9 @@ sealed class SnowWorld
             float s = p.Surface(c);
             if (top <= s && bottom > s) return p;
         }
-        int g = Ground.Col(x);
-        if (g >= 0 && bottom > Ground.Surface(g)) return Ground;
+        var ag = GroundFor(x, bottom);
+        int g = ag != null ? ag.Col(x) : -1;
+        if (ag != null && g >= 0 && bottom > ag.Surface(g)) return ag;
         return null;
     }
 
@@ -3358,13 +3436,13 @@ sealed class SnowWorld
         return false;
     }
 
-    bool TryGetSurface(long id, out Pile pile, out int orderIndex)
+    bool TryGetSurface(long id, out Pile pile, out int orderIndex, float x = float.NaN)
     {
         if (id == GroundId)
         {
-            pile = Ground;
+            pile = float.IsNaN(x) ? Ground : GroundForX(x);
             orderIndex = -1;
-            return Ground != null;
+            return pile != null;
         }
         for (int i = 0; i < Order.Count; i++)
         {
@@ -3413,11 +3491,15 @@ sealed class SnowWorld
                 }
             }
         }
-        if (Ground != null && FindSnowiestColumn(Ground, Crane.X, requireSnow ? 1.8f : Cfg.CraneMinSnow, out float gx))
+        for (int gi = 0; gi < Grounds.Count; gi++)
         {
-            float clampedX = Math.Clamp(gx, 24, MathF.Max(24, W - 24));
-            targetId = GroundId; targetX = clampedX; targetY = Ground.TopY;
-            return true;
+            var g = Grounds[gi];
+            if (FindSnowiestColumn(g, Crane.X, requireSnow ? 1.8f : Cfg.CraneMinSnow, out float gx))
+            {
+                float clampedX = Math.Clamp(gx, g.MinX + 24, MathF.Max(g.MinX + 24, g.MinX + g.Width - 24));
+                targetId = GroundId; targetX = clampedX; targetY = g.TopY;
+                return true;
+            }
         }
         if (!requireSnow)
         {
@@ -3432,9 +3514,10 @@ sealed class SnowWorld
                     return true;
                 }
             }
-            if (Ground != null)
+            var dg = GroundForX(Crane.X);
+            if (dg != null)
             {
-                targetId = GroundId; targetX = Math.Clamp(W * 0.5f, 24, MathF.Max(24, W - 24)); targetY = Ground.TopY;
+                targetId = GroundId; targetX = Math.Clamp(dg.MinX + dg.Width * 0.5f, dg.MinX + 24, MathF.Max(dg.MinX + 24, dg.MinX + dg.Width - 24)); targetY = dg.TopY;
                 return true;
             }
         }
@@ -3493,9 +3576,10 @@ sealed class SnowWorld
                 return;
             }
         }
-        if (Ground != null && Crane.Y >= Ground.TopY - 12)
+        var dropG = GroundFor(Crane.X, Crane.Y);
+        if (dropG != null && Crane.Y >= dropG.TopY - 12)
         {
-            Crane.Y = Ground.TopY;
+            Crane.Y = dropG.TopY;
             Crane.Vx = Crane.Vy = 0;
             Crane.SurfaceId = GroundId;
             Crane.SurfaceOrderIndex = -1;
@@ -3662,9 +3746,10 @@ sealed class SnowWorld
                         return;
                     }
                 }
-                if (Ground != null && Crane.Y >= Ground.TopY)
+                var fallG = GroundFor(Crane.X, Crane.Y);
+                if (fallG != null && Crane.Y >= fallG.TopY)
                 {
-                    Crane.Y = Ground.TopY;
+                    Crane.Y = fallG.TopY;
                     Crane.Vx = Crane.Vy = 0;
                     Crane.SurfaceId = GroundId;
                     Crane.SurfaceOrderIndex = -1;
@@ -3675,7 +3760,7 @@ sealed class SnowWorld
             }
             if (Crane.Y > H - 4)
             {
-                Crane.Y = Ground?.TopY ?? H;
+                Crane.Y = GroundForX(Crane.X)?.TopY ?? H;
                 Crane.Vx = Crane.Vy = 0;
                 Crane.SurfaceId = GroundId;
                 Crane.State = CraneState.Patrol;
@@ -3683,7 +3768,7 @@ sealed class SnowWorld
             return;
         }
 
-        if (!TryGetSurface(Crane.SurfaceId, out var p, out int orderIdx))
+        if (!TryGetSurface(Crane.SurfaceId, out var p, out int orderIdx, Crane.X))
         {
             Crane.SurfaceId = -1;
             Crane.State = CraneState.Falling;
@@ -4071,9 +4156,10 @@ sealed class SnowWorld
                 return;
             }
         }
-        if (Ground != null && b.Y >= Ground.TopY - 12)
+        var bg = GroundFor(b.X, b.Y);
+        if (bg != null && b.Y >= bg.TopY - 12)
         {
-            b.Y = Ground.TopY;
+            b.Y = bg.TopY;
             b.Vx = b.Vy = 0;
             b.SurfaceId = GroundId;
             b.SurfaceOrderIndex = -1;
@@ -4215,25 +4301,26 @@ sealed class SnowWorld
                             break;
                         }
                     }
-                    if (b.State == CraneState.Falling && Ground != null && b.Y >= Ground.TopY)
+                    var bfg = GroundFor(b.X, b.Y);
+                    if (b.State == CraneState.Falling && bfg != null && b.Y >= bfg.TopY)
                     {
-                        b.Y = Ground.TopY; b.Vx = b.Vy = 0;
+                        b.Y = bfg.TopY; b.Vx = b.Vy = 0;
                         b.SurfaceId = GroundId; b.SurfaceOrderIndex = -1;
                         b.State = CraneState.Patrol;
                     }
                 }
                 if (b.Y > H - 4f)
                 {
-                    b.Y = groundY; b.Vx = b.Vy = 0;
+                    b.Y = GroundForX(b.X)?.TopY ?? groundY; b.Vx = b.Vy = 0;
                     b.SurfaceId = GroundId; b.SurfaceOrderIndex = -1;
                     b.State = CraneState.Patrol;
                 }
                 continue;
             }
 
-            if (!TryGetSurface(b.SurfaceId, out var surf, out int surfIdx))
+            if (!TryGetSurface(b.SurfaceId, out var surf, out int surfIdx, b.X))
             {
-                b.SurfaceId = GroundId; surf = Ground; surfIdx = -1;
+                b.SurfaceId = GroundId; surf = GroundForX(b.X); surfIdx = -1;
                 if (surf == null) continue;
             }
             b.SurfaceOrderIndex = surfIdx;
@@ -5485,11 +5572,13 @@ unsafe static class Render
 
     static void DrawSplashes(uint* buf, int bw, int bh, SnowWorld w, float s)
     {
-        float tbPlume = w.GroundIsTaskbar && w.Ground != null ? w.Ground.TopY - MathF.Max(18f, w.Ground.WaterMaxH + 8f) : float.MaxValue;
         foreach (var f in w.Flakes)
         {
             if (!f.IsSplash && !f.IsCascade) continue;
-            bool onTaskbarLip = w.GroundIsTaskbar && w.Ground != null && (f.Spin < 1.5f ? f.Y >= tbPlume : f.Y >= w.Ground.TopY - 8f);
+            var fg = w.GroundFor(f.X, f.Y);
+            bool gTb = fg != null && fg.IsTaskbar;
+            float tbPlume = gTb ? fg.TopY - MathF.Max(18f, fg.WaterMaxH + 8f) : float.MaxValue;
+            bool onTaskbarLip = gTb && (f.Spin < 1.5f ? f.Y >= tbPlume : f.Y >= fg.TopY - 8f);
             if (f.IsCascade || onTaskbarLip || !w.IsPointInWindow(f.X, f.Y, 0.5f))
                 DrawParticle(buf, bw, bh, f, w.Time, s);
         }
@@ -5569,7 +5658,7 @@ unsafe static class Render
         DrawWindowBorders(buf, bw, bh, w, s);
         bool warmSun = w.HasWeather(SceneKind.Sun);
         foreach (var p in w.Piles.Values) Pile(buf, bw, bh, p, w.Time, s, w.StormFlash, warmSun);
-        Pile(buf, bw, bh, w.Ground, w.Time, s, w.StormFlash, warmSun);
+        for (int gi = 0; gi < w.Grounds.Count; gi++) Pile(buf, bw, bh, w.Grounds[gi], w.Time, s, w.StormFlash, warmSun);
         DrawSplashes(buf, bw, bh, w, s);
         if (w.FootprintsOn) DrawFootprints(buf, bw, bh, w, s);
         if (w.CampfireOn && (w.HasWeather(SceneKind.Snow) || w.HasWeather(SceneKind.Stars) || w.HasWeather(SceneKind.Aurora) || w.HasWeather(SceneKind.Fireflies) || w.HasWeather(SceneKind.Leaves)))
@@ -5881,9 +5970,10 @@ unsafe static class Render
 
     static void DrawCampfire(uint* buf, int bw, int bh, SnowWorld w, float s)
     {
-        if (w.Ground == null) return;
-        float cx = w.CampfireX * s, cy = w.Ground.TopY * s;
-        if (w.IsPointInWindow(w.CampfireX, w.Ground.TopY - 8f, 12f)) return;
+        var cg = w.GroundForX(w.CampfireX);
+        if (cg == null) return;
+        float cx = w.CampfireX * s, cy = cg.TopY * s;
+        if (w.IsPointInWindow(w.CampfireX, cg.TopY - 8f, 12f)) return;
         float flick = 0.85f + 0.15f * MathF.Sin(w.Time * 11.5f);
         float sway = MathF.Sin(w.Time * 7.2f) * 2.2f * s;
         // Warm glow & flickering flames
@@ -5954,9 +6044,10 @@ unsafe static class Render
             if (!flying)
             {
                 clipBuf = buf; clipBw = bw; clipScale = s; clipWins = w.Order;
+                var bg = w.GroundForX(b.X);
                 clipCount = b.State == CraneState.Dragging || b.State == CraneState.Falling
                     ? 0
-                    : (b.SurfaceOrderIndex > 0 ? b.SurfaceOrderIndex : (b.SurfaceId == -2 && !w.GroundIsTaskbar ? w.Order.Count : 0));
+                    : (b.SurfaceOrderIndex > 0 ? b.SurfaceOrderIndex : (b.SurfaceId == -2 && !(bg?.IsTaskbar ?? w.GroundIsTaskbar) ? w.Order.Count : 0));
             }
             bool perched = b.Kind == CompanionKind.Bird && b.WaitTimer > 0 && b.SurfaceId != -1;
             DrawCompanion(buf, bw, bh, b.Kind, b.Variant, b.Dir, b.Phase, b.WaitTimer, b.SlideTimer, perched,
@@ -6413,9 +6504,10 @@ unsafe static class Render
         if (c.SurfaceId == -1 && c.State == CraneState.Patrol) return;
 
         clipBuf = buf; clipBw = bw; clipScale = s; clipWins = w.Order;
+        var cg = w.GroundForX(c.X);
         clipCount = c.State == CraneState.Dragging || c.State == CraneState.Falling
             ? 0
-            : (c.SurfaceOrderIndex > 0 ? c.SurfaceOrderIndex : (c.SurfaceId == -2 && !w.GroundIsTaskbar ? w.Order.Count : 0));
+            : (c.SurfaceOrderIndex > 0 ? c.SurfaceOrderIndex : (c.SurfaceId == -2 && !(cg?.IsTaskbar ?? w.GroundIsTaskbar) ? w.Order.Count : 0));
 
         float cx = c.X * s, cy = c.Y * s;
         int d = c.Dir;
@@ -6828,7 +6920,7 @@ static unsafe class Program
                WS_EX_TOOLWINDOW = 0x80, WS_EX_NOACTIVATE = 0x08000000;
     const int GWL_EXSTYLE = -20, GWL_STYLE = -16;
     const uint WS_CAPTION = 0x00C00000, GW_OWNER = 4;
-    const uint WM_DESTROY = 0x2, WM_TIMER = 0x113, WM_DISPLAYCHANGE = 0x7E, WM_NULL = 0, WM_QUIT = 0x12,
+    const uint WM_DESTROY = 0x2, WM_SETTINGCHANGE = 0x1A, WM_TIMER = 0x113, WM_DISPLAYCHANGE = 0x7E, WM_DPICHANGED = 0x02E0, WM_NULL = 0, WM_QUIT = 0x12,
                WM_APP = 0x8000, WM_LBUTTONDOWN = 0x201, WM_LBUTTONUP = 0x202, WM_RBUTTONUP = 0x205,
                WM_MOUSEACTIVATE = 0x21, WM_SETCURSOR = 0x20, WM_CAPTURECHANGED = 0x215, WM_HOTKEY = 0x0312;
     const uint MOD_CONTROL = 0x0002, MOD_SHIFT = 0x0004;
@@ -6892,6 +6984,7 @@ static unsafe class Program
 
     delegate IntPtr WndProcFn(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
     delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData);
 
     // --- imports
     [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SetProcessDpiAwarenessContext(IntPtr value);
@@ -6975,6 +7068,7 @@ static unsafe class Program
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFO lpmi);
+    [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr hWnd, int id);
     [DllImport("gdiplus.dll")] static extern int GdiplusStartup(out IntPtr token, ref GdiplusStartupInput input, IntPtr output);
@@ -7292,6 +7386,8 @@ static unsafe class Program
             bh = Math.Max(240, GetSystemMetrics(1));
         }
         SetWindowPos(overlay, IntPtr.Zero, vx0, vy0, bw, bh, SWP_NOZORDER | SWP_NOACTIVATE);
+        uint dpi = GetDpiForWindow(overlay);
+        if (dpi > 0) scale = dpi / 96f;
         CreateSurface();
         if (resizeWorld && world != null) world.Resize(bw / scale, bh / scale);
     }
@@ -7518,8 +7614,12 @@ static unsafe class Program
                 if (hWnd == overlay && dragging) EndDrag();
                 return IntPtr.Zero;
             case WM_DISPLAYCHANGE:
+            case WM_DPICHANGED:
                 if (hWnd == overlay) ApplyOverlayBounds(resizeWorld: true);
                 return IntPtr.Zero;
+            case WM_SETTINGCHANGE:
+                if (hWnd == overlay && wParam == (IntPtr)0x002F) ApplyOverlayBounds(resizeWorld: true);
+                break;
             case WM_HOTKEY:
                 if ((int)wParam == HOTKEY_ID) ToggleUserPause();
                 return IntPtr.Zero;
@@ -7581,7 +7681,7 @@ static unsafe class Program
 
         // Safety net: if the button was released somewhere we didn't hear about, let go of the ball
         if (dragging && !mouseDown) EndDrag();
-        world.Update(dt, ReadWindows, ReadTaskbarTop, mouseX, mouseY);
+        world.Update(dt, ReadWindows, ReadGroundSpans, mouseX, mouseY);
         SyncSceneWallpaper();
         CozySound.Sync(soundOn && !paused && !fsPaused, world.WallpaperScene);
         SetCatching(world.WantsMouse(mouseX, mouseY));
@@ -8021,6 +8121,39 @@ static unsafe class Program
         int w = rc.Right - rc.Left, h = rc.Bottom - rc.Top, topOff = rc.Top - vy0;
         if (w <= h || topOff < bh / 2 || topOff >= bh - 4) return null;   // not at the bottom, or auto-hidden
         return topOff / scale;
+    }
+
+    static readonly List<SnowWorld.GroundSpan> groundSpans = new();
+
+    static List<SnowWorld.GroundSpan> ReadGroundSpans()
+    {
+        groundSpans.Clear();
+        if (multiMonitorOn)
+        {
+            EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr hMon, IntPtr hdc, ref RECT lprc, IntPtr data) =>
+            {
+                var mi = new MONITORINFO { cbSize = (uint)Marshal.SizeOf<MONITORINFO>() };
+                if (GetMonitorInfoW(hMon, ref mi))
+                {
+                    float minX = (mi.rcMonitor.Left - vx0) / scale;
+                    float width = MathF.Max(1f, (mi.rcMonitor.Right - mi.rcMonitor.Left) / scale);
+                    int monH = mi.rcMonitor.Bottom - mi.rcMonitor.Top;
+                    int tbH = mi.rcMonitor.Bottom - mi.rcWork.Bottom;
+                    bool isTaskbar = tbH >= 4 && tbH < monH / 2;
+                    float topY = ((isTaskbar ? mi.rcWork.Bottom : mi.rcMonitor.Bottom) - vy0) / scale;
+                    groundSpans.Add(new SnowWorld.GroundSpan(minX, width, topY, isTaskbar));
+                }
+                return true;
+            }, IntPtr.Zero);
+            if (groundSpans.Count > 1)
+                groundSpans.Sort((a, b) => a.MinX.CompareTo(b.MinX));
+        }
+        if (groundSpans.Count == 0)
+        {
+            float? tb = ReadTaskbarTop();
+            groundSpans.Add(new SnowWorld.GroundSpan(0f, bw / scale, tb ?? (bh / scale), tb.HasValue));
+        }
+        return groundSpans;
     }
 
     // MARK: Tray icon and menu
