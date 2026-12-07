@@ -664,6 +664,7 @@ sealed class SnowWorld
     Companion dragBuddy;
     bool draggingToyBall;
     float buddyDragOx, buddyDragOy, buddyDragVx, buddyDragVy;
+    public int ActiveSoundMask => MixMode ? MixMask : (EffectiveScene != SceneKind.Off ? (1 << (int)EffectiveScene) : 0);
     public bool MixMode;
     public int MixMask;              // bitmask of active SceneKind bits (1 << (int)kind) when MixMode is ON
     public SceneKind PrimaryMixScene = SceneKind.Snow;
@@ -1338,6 +1339,7 @@ sealed class SnowWorld
         float szMul  = lvl == 1 ? 0.75f : (lvl == 3 ? 0.96f : 0.85f);
         float ripMul = lvl == 1 ? 0.64f : (lvl == 3 ? 0.96f : 0.80f);
 
+        if (waterSplash && drops >= 4) CozySound.TriggerSplash();
         if (waterSplash && r < 0.88f) { r = 0.92f; g = 0.96f; b = 0.99f; }
         if (addRipple && Ripples.Count < 240)
             Ripples.Add(new SplashRipple { X = x, Y = y, Age = 0, MaxAge = waterSplash ? 0.36f : 0.26f, MaxR = maxRippleR * ripMul, R = r, G = g, B = b });
@@ -1890,6 +1892,7 @@ sealed class SnowWorld
         if (!ClickBurstOn || IsPointInWindow(mx, my)) return;
         // Interactive puddle splash wave if clicking right over a water puddle on ground or window edge
         var cg = GroundFor(mx, my);
+        if (HasWeather(SceneKind.Bubbles)) CozySound.TriggerBubblePop();
         if (cg != null && MathF.Abs(cg.TopY - my) < 22f)
         {
             int gc = cg.Col(mx);
@@ -2020,6 +2023,7 @@ sealed class SnowWorld
         f.Vy = -v0 * Rnd.F(1.02f, 1.14f);
         f.Size = Rnd.F(2.5f, 3.8f);
         f.Alpha = 1.0f;
+        CozySound.TriggerFireworkLaunch();
         f.Life = (v0 / gRocket) * Rnd.F(0.84f, 0.99f);
         f.MaxLife = f.Life;
         int fc = (int)Rnd.F(0, 5);
@@ -2541,6 +2545,7 @@ sealed class SnowWorld
         if (hasStorm && t >= nextFlashAt)
         {
             StormFlash = Rnd.F(0.88f, 1.0f);
+            CozySound.TriggerThunder();
             StormBoltX = Rnd.F(0.16f, 0.84f);
             StormBoltSeed++;
             float windPace = hasWind ? 0.80f : 1.0f;
@@ -2596,7 +2601,11 @@ sealed class SnowWorld
                 f.Y += f.Vy * dt;
                 if (f.Life <= 0 || f.Y <= H * 0.055f || f.Vy >= 10f)
                 {
-                    if (!IsPointInWindow(f.X, f.Y)) SpawnFireworkBurst(f.X, f.Y, f.R, f.G, f.B);
+                    if (!IsPointInWindow(f.X, f.Y))
+                    {
+                        SpawnFireworkBurst(f.X, f.Y, f.R, f.G, f.B);
+                        CozySound.TriggerFireworkBurst();
+                    }
                     Recycle(i);
                     continue;
                 }
@@ -6789,7 +6798,7 @@ unsafe static class Render
     }
 }
 
-// MARK: - Ambient cozy sound synthesizer (pure winmm waveOut, zero external files)
+// MARK: - Ambient weather-synced sound synthesizer (pure winmm waveOut, zero external files)
 
 static unsafe class CozySound
 {
@@ -6818,15 +6827,51 @@ static unsafe class CozySound
     [DllImport("winmm.dll")] static extern uint waveOutReset(IntPtr hwo);
     [DllImport("winmm.dll")] static extern uint waveOutClose(IntPtr hwo);
 
+    struct SynthState
+    {
+        public uint rng;
+        public float p0, p1, p2, brown, lpRain, lpBreeze, lpRustle, windBp1, windBp2, ph;
+        public float thunderEnv, thunderCrackle, thunderPh;
+        public float fwWhistleEnv, fwWhistlePh, fwWhistleFreq;
+        public float fwBoomEnv, fwBoomPh, fwCrackleEnv;
+        public float bubbleEnv, bubblePh, bubbleFreq;
+        public float splashEnv, splashLp;
+        public float dropEnv, dropPh, dropFreq;
+        public float birdEnv, birdPh, birdFreq, birdSlope;
+        public float cricketEnv, cricketPh, cricketGate;
+        public float chimeEnv, chimePh, chimeFreq;
+        public float leafEnv;
+        public float padPh1, padPh2, padPh3;
+    }
+
+    static readonly float[] PentatonicHz = { 523.25f, 587.33f, 659.25f, 783.99f, 880.00f, 1046.50f };
     static volatile bool active;
-    static volatile SceneKind targetScene = SceneKind.Snow;
+    static volatile int targetMask;
+    static volatile int targetTier = 1;
+    static volatile float targetWindNorm;
+    static volatile int thunderPending, fwLaunchPending, fwBurstPending, bubblePending, splashPending;
     static volatile bool stopRequested;
     static System.Threading.Thread worker;
 
+    public static void TriggerThunder() { if (active) System.Threading.Interlocked.Increment(ref thunderPending); }
+    public static void TriggerFireworkLaunch() { if (active) System.Threading.Interlocked.Increment(ref fwLaunchPending); }
+    public static void TriggerFireworkBurst() { if (active) System.Threading.Interlocked.Increment(ref fwBurstPending); }
+    public static void TriggerBubblePop() { if (active) System.Threading.Interlocked.Increment(ref bubblePending); }
+    public static void TriggerSplash() { if (active) System.Threading.Interlocked.Increment(ref splashPending); }
+
     public static void Sync(bool enabled, SceneKind eff)
     {
-        targetScene = eff;
-        bool want = enabled && eff != SceneKind.Off;
+        int mask = eff != SceneKind.Off ? (1 << (int)eff) : 0;
+        Sync(enabled, mask, eff, 1, 0f);
+    }
+
+    public static void Sync(bool enabled, int activeMask, SceneKind primaryScene, int intensityTier, float currentWind)
+    {
+        int mask = activeMask != 0 ? activeMask : (primaryScene != SceneKind.Off ? (1 << (int)primaryScene) : 0);
+        targetMask = mask;
+        targetTier = intensityTier;
+        targetWindNorm = Math.Clamp(currentWind / 180f, -1.6f, 1.6f);
+        bool want = enabled && mask != 0;
         if (want == active && (!want || (worker != null && worker.IsAlive))) return;
         if (want) Start();
         else Stop();
@@ -6836,6 +6881,7 @@ static unsafe class CozySound
     {
         Stop();
         stopRequested = false;
+        thunderPending = fwLaunchPending = fwBurstPending = bubblePending = splashPending = 0;
         active = true;
         worker = new System.Threading.Thread(Run) { IsBackground = true, Name = "CozySound" };
         worker.Start();
@@ -6852,8 +6898,10 @@ static unsafe class CozySound
     static void Run()
     {
         IntPtr hwo = IntPtr.Zero;
-        const int sr = 22050, chunkSamples = sr / 2;
-        IntPtr h0 = IntPtr.Zero, h1 = IntPtr.Zero, b0 = IntPtr.Zero, b1 = IntPtr.Zero;
+        const int sr = 22050, chunkSamples = 1024, bufCount = 4;
+        IntPtr* hdrs = stackalloc IntPtr[bufCount];
+        IntPtr* bufs = stackalloc IntPtr[bufCount];
+        for (int i = 0; i < bufCount; i++) { hdrs[i] = IntPtr.Zero; bufs[i] = IntPtr.Zero; }
         try
         {
             var fmt = new WAVEFORMATEX
@@ -6868,25 +6916,21 @@ static unsafe class CozySound
             }
             int hdrSize = Marshal.SizeOf<WAVEHDR>();
             int bytes = chunkSamples * 2;
-            b0 = Marshal.AllocHGlobal(bytes);
-            b1 = Marshal.AllocHGlobal(bytes);
-            h0 = Marshal.AllocHGlobal(hdrSize);
-            h1 = Marshal.AllocHGlobal(hdrSize);
-            InitHdr(h0, b0, (uint)bytes, hwo, hdrSize);
-            InitHdr(h1, b1, (uint)bytes, hwo, hdrSize);
-
-            float lp1 = 0f, lp2 = 0f, ph = 0f;
-            uint rng = 0x13579BDFu;
-            FillChunk(b0, chunkSamples, ref lp1, ref lp2, ref ph, ref rng);
-            FillChunk(b1, chunkSamples, ref lp1, ref lp2, ref ph, ref rng);
-            waveOutWrite(hwo, h0, (uint)hdrSize);
-            waveOutWrite(hwo, h1, (uint)hdrSize);
+            var st = new SynthState { rng = 0x13579BDFu };
+            for (int i = 0; i < bufCount; i++)
+            {
+                bufs[i] = Marshal.AllocHGlobal(bytes);
+                hdrs[i] = Marshal.AllocHGlobal(hdrSize);
+                InitHdr(hdrs[i], bufs[i], (uint)bytes, hwo, hdrSize);
+                FillChunk(bufs[i], chunkSamples, ref st);
+                waveOutWrite(hwo, hdrs[i], (uint)hdrSize);
+            }
 
             while (!stopRequested)
             {
-                CheckBuffer(hwo, h0, b0, chunkSamples, hdrSize, ref lp1, ref lp2, ref ph, ref rng);
-                CheckBuffer(hwo, h1, b1, chunkSamples, hdrSize, ref lp1, ref lp2, ref ph, ref rng);
-                System.Threading.Thread.Sleep(45);
+                for (int i = 0; i < bufCount; i++)
+                    CheckBuffer(hwo, hdrs[i], bufs[i], chunkSamples, hdrSize, ref st);
+                System.Threading.Thread.Sleep(14);
             }
         }
         catch { active = false; }
@@ -6896,14 +6940,15 @@ static unsafe class CozySound
             {
                 try { waveOutReset(hwo); } catch { }
                 int hdrSize = Marshal.SizeOf<WAVEHDR>();
-                if (h0 != IntPtr.Zero) try { waveOutUnprepareHeader(hwo, h0, (uint)hdrSize); } catch { }
-                if (h1 != IntPtr.Zero) try { waveOutUnprepareHeader(hwo, h1, (uint)hdrSize); } catch { }
+                for (int i = 0; i < bufCount; i++)
+                    if (hdrs[i] != IntPtr.Zero) try { waveOutUnprepareHeader(hwo, hdrs[i], (uint)hdrSize); } catch { }
                 try { waveOutClose(hwo); } catch { }
             }
-            if (h0 != IntPtr.Zero) Marshal.FreeHGlobal(h0);
-            if (h1 != IntPtr.Zero) Marshal.FreeHGlobal(h1);
-            if (b0 != IntPtr.Zero) Marshal.FreeHGlobal(b0);
-            if (b1 != IntPtr.Zero) Marshal.FreeHGlobal(b1);
+            for (int i = 0; i < bufCount; i++)
+            {
+                if (hdrs[i] != IntPtr.Zero) Marshal.FreeHGlobal(hdrs[i]);
+                if (bufs[i] != IntPtr.Zero) Marshal.FreeHGlobal(bufs[i]);
+            }
         }
     }
 
@@ -6914,38 +6959,306 @@ static unsafe class CozySound
         waveOutPrepareHeader(hwo, h, (uint)hdrSize);
     }
 
-    static void CheckBuffer(IntPtr hwo, IntPtr h, IntPtr buf, int n, int hdrSize,
-                            ref float lp1, ref float lp2, ref float ph, ref uint rng)
+    static void CheckBuffer(IntPtr hwo, IntPtr h, IntPtr buf, int n, int hdrSize, ref SynthState st)
     {
         uint flags = (uint)Marshal.ReadInt32(h, Marshal.OffsetOf<WAVEHDR>("dwFlags").ToInt32());
         if ((flags & 1u) != 0) // WHDR_DONE
         {
-            FillChunk(buf, n, ref lp1, ref lp2, ref ph, ref rng);
+            FillChunk(buf, n, ref st);
             waveOutWrite(hwo, h, (uint)hdrSize);
         }
     }
 
-    static void FillChunk(IntPtr dst, int n, ref float lp1, ref float lp2, ref float ph, ref uint rng)
+    static float NextRand(ref uint rng)
     {
-        SceneKind s = targetScene;
-        bool isRain = s is SceneKind.Rain or SceneKind.Storm;
-        bool isWind = s is SceneKind.Wind or SceneKind.Snow or SceneKind.Aurora;
-        bool isNight = s is SceneKind.Stars or SceneKind.Fireflies;
-        float cut1 = isRain ? 0.24f : (isWind ? 0.08f : 0.06f);
-        float cut2 = s == SceneKind.Storm ? 0.04f : 0.14f;
-        float gain = isRain ? 1800f : (isWind ? 1150f : 720f);
+        rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+        return ((rng & 0xFFFF) / 32768f) - 1f;
+    }
+
+    static void FillChunk(IntPtr dst, int n, ref SynthState s)
+    {
+        const float dt = 1f / 22050f;
+        const float twoPi = MathF.PI * 2f;
+        int mask = targetMask;
+        int tier = targetTier;
+        float tierMul = tier == 0 ? 0.62f : (tier >= 2 ? 1.28f : 1.0f);
+        float wNorm = targetWindNorm;
+
+        bool hasSnow = (mask & (1 << (int)SceneKind.Snow)) != 0;
+        bool hasRain = (mask & (1 << (int)SceneKind.Rain)) != 0;
+        bool hasStorm = (mask & (1 << (int)SceneKind.Storm)) != 0;
+        bool hasWind = (mask & (1 << (int)SceneKind.Wind)) != 0;
+        bool hasSun = (mask & (1 << (int)SceneKind.Sun)) != 0;
+        bool hasStars = (mask & (1 << (int)SceneKind.Stars)) != 0;
+        bool hasLeaves = (mask & (1 << (int)SceneKind.Leaves)) != 0;
+        bool hasBlossoms = (mask & (1 << (int)SceneKind.Blossoms)) != 0;
+        bool hasBubbles = (mask & (1 << (int)SceneKind.Bubbles)) != 0;
+        bool hasFireflies = (mask & (1 << (int)SceneKind.Fireflies)) != 0;
+        bool hasFireworks = (mask & (1 << (int)SceneKind.Fireworks)) != 0;
+        bool hasAurora = (mask & (1 << (int)SceneKind.Aurora)) != 0;
+        bool hasConfetti = (mask & (1 << (int)SceneKind.Confetti)) != 0;
+
+        int activeCount = System.Numerics.BitOperations.PopCount((uint)mask);
+        float mixNorm = activeCount > 1 ? 1f / MathF.Sqrt(activeCount) : 1f;
+
+        if (System.Threading.Interlocked.Exchange(ref thunderPending, 0) > 0)
+        {
+            s.thunderEnv = 1.0f;
+            s.thunderCrackle = 0.85f;
+        }
+        if (System.Threading.Interlocked.Exchange(ref fwLaunchPending, 0) > 0)
+        {
+            s.fwWhistleEnv = 0.75f;
+            s.fwWhistleFreq = 520f + (s.rng & 0xFF);
+        }
+        if (System.Threading.Interlocked.Exchange(ref fwBurstPending, 0) > 0)
+        {
+            s.fwBoomEnv = 1.0f;
+            s.fwCrackleEnv = 0.90f;
+        }
+        if (System.Threading.Interlocked.Exchange(ref bubblePending, 0) > 0)
+        {
+            s.bubbleEnv = 0.95f;
+            s.bubbleFreq = 290f + (s.rng % 140u);
+        }
+        if (System.Threading.Interlocked.Exchange(ref splashPending, 0) > 0)
+        {
+            s.splashEnv = MathF.Max(s.splashEnv, 0.72f);
+        }
+
         short* p = (short*)dst;
         for (int i = 0; i < n; i++)
         {
-            rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
-            float white = ((rng & 0xFFFF) / 32768f) - 1f;
-            lp1 += (white - lp1) * cut1;
-            lp2 += (lp1 - lp2) * cut2;
-            ph += 0.00028f;
-            float env = 0.78f + 0.22f * MathF.Sin(ph);
-            float sample = lp2 * env * gain;
-            if (isNight && (rng % 7000 == 0)) sample += 680f * MathF.Sin(i * 0.65f);
-            p[i] = (short)Math.Clamp((int)sample, -16000, 16000);
+            float white = NextRand(ref s.rng);
+            s.p0 = 0.99765f * s.p0 + white * 0.099046f;
+            s.p1 = 0.96300f * s.p1 + white * 0.2965164f;
+            s.p2 = 0.57000f * s.p2 + white * 1.0526913f;
+            float pink = (s.p0 + s.p1 + s.p2 + white * 0.1848f) * 0.20f;
+            s.brown = (s.brown + white * 0.028f) * 0.992f;
+            s.ph += 0.00022f;
+            if (s.ph > twoPi) s.ph -= twoPi;
+
+            float amb = 0f;
+
+            // 1. Snow: warm muffled winter hush + soft high crystalline shimmer
+            if (hasSnow)
+            {
+                s.lpBreeze += (pink - s.lpBreeze) * 0.035f;
+                amb += (s.brown * 0.85f + s.lpBreeze * 0.45f) * 0.90f;
+                if ((s.rng % 32000u) == 0 && s.chimeEnv < 0.05f)
+                {
+                    s.chimeEnv = 0.28f;
+                    s.chimeFreq = 1320f + (s.rng % 640u);
+                }
+            }
+
+            // 2. Rain / Storm: pattering rain + droplet plinks + deep storm rumble
+            if (hasRain || hasStorm)
+            {
+                s.lpRain += (pink - s.lpRain) * (hasStorm ? 0.28f : 0.20f);
+                float rainTex = (pink - s.lpRain) * 0.55f + s.lpRain * 0.75f;
+                float rainGain = hasStorm ? 1.55f : 1.08f;
+                amb += rainTex * rainGain;
+                if (hasStorm) amb += s.brown * 1.15f;
+                uint dropChance = hasStorm ? 6200u : 8800u;
+                if ((s.rng % dropChance) == 0 && s.dropEnv < 0.08f)
+                {
+                    s.dropEnv = 0.45f;
+                    s.dropFreq = 720f + (s.rng % 980u);
+                }
+            }
+
+            // 3. Wind: resonant howling wind modulated by live CurrentWind
+            if (hasWind || hasStorm)
+            {
+                float gust = MathF.Min(1.5f, MathF.Abs(wNorm) + (hasWind ? 0.45f : 0.25f));
+                float cut = Math.Clamp(0.032f + 0.025f * gust + 0.012f * MathF.Sin(s.ph * 2.1f), 0.02f, 0.11f);
+                s.windBp1 += (pink - s.windBp1) * cut;
+                s.windBp2 += (s.windBp1 - s.windBp2) * cut;
+                float howl = (s.windBp1 - s.windBp2 * 0.55f) * (1.25f + 0.95f * gust);
+                amb += howl * (hasWind ? 1.35f : 0.75f);
+            }
+
+            // 4. Sun: gentle summer breeze + birdsong chirps
+            if (hasSun)
+            {
+                s.lpBreeze += (pink - s.lpBreeze) * 0.045f;
+                amb += s.lpBreeze * 0.55f;
+                if ((s.rng % 26000u) == 0 && s.birdEnv < 0.05f)
+                {
+                    s.birdEnv = 0.72f;
+                    s.birdFreq = 2100f + (s.rng % 900u);
+                    s.birdSlope = ((s.rng & 1u) == 0 ? 1800f : -1400f);
+                }
+            }
+
+            // 5. Stars / Fireflies: calm night air + rhythmic crickets
+            if (hasStars || hasFireflies)
+            {
+                amb += s.brown * 0.55f;
+                s.cricketGate += dt * (hasFireflies ? 2.4f : 1.7f);
+                if (s.cricketGate > 1f) s.cricketGate -= 1f;
+                bool pulseOn = s.cricketGate < 0.36f && (((int)(s.cricketGate * 28f)) & 1) == 0;
+                float targetCr = pulseOn ? 0.32f : 0f;
+                s.cricketEnv += (targetCr - s.cricketEnv) * 0.03f;
+                s.cricketPh += twoPi * (hasFireflies ? 4150f : 4480f) * dt;
+                if (s.cricketPh > twoPi) s.cricketPh -= twoPi;
+                amb += MathF.Sin(s.cricketPh) * s.cricketEnv * 0.38f;
+                if (hasStars && (s.rng % 36000u) == 0 && s.chimeEnv < 0.05f)
+                {
+                    s.chimeEnv = 0.24f;
+                    s.chimeFreq = PentatonicHz[s.rng % (uint)PentatonicHz.Length] * 1.5f;
+                }
+            }
+
+            // 6. Leaves: crisp autumn breeze + dry leaf rustles
+            if (hasLeaves)
+            {
+                s.lpBreeze += (pink - s.lpBreeze) * 0.055f;
+                amb += s.lpBreeze * 0.58f;
+                if ((s.rng % 9500u) == 0) s.leafEnv = MathF.Max(s.leafEnv, 0.55f + 0.35f * MathF.Abs(wNorm));
+                s.lpRustle += (white - s.lpRustle) * 0.32f;
+                amb += (white - s.lpRustle) * s.leafEnv * 0.42f;
+                s.leafEnv *= 0.9992f;
+            }
+
+            // 7. Blossoms: soft spring breeze + pentatonic wind chimes
+            if (hasBlossoms)
+            {
+                s.lpBreeze += (pink - s.lpBreeze) * 0.045f;
+                amb += s.lpBreeze * 0.48f;
+                if ((s.rng % 22000u) == 0 && s.chimeEnv < 0.08f)
+                {
+                    s.chimeEnv = 0.50f;
+                    s.chimeFreq = PentatonicHz[s.rng % (uint)PentatonicHz.Length];
+                }
+            }
+
+            // 8. Bubbles: soft airy hum + gentle rising bubble pops
+            if (hasBubbles)
+            {
+                amb += s.brown * 0.52f;
+                if ((s.rng % 14000u) == 0 && s.bubbleEnv < 0.06f)
+                {
+                    s.bubbleEnv = 0.52f;
+                    s.bubbleFreq = 280f + (s.rng % 180u);
+                }
+            }
+
+            // 9. Aurora: arctic breeze + ethereal warm harmonic pad
+            if (hasAurora)
+            {
+                s.lpBreeze += (pink - s.lpBreeze) * 0.032f;
+                amb += s.lpBreeze * 0.42f;
+                s.padPh1 += twoPi * 110.0f * dt; if (s.padPh1 > twoPi) s.padPh1 -= twoPi;
+                s.padPh2 += twoPi * 164.81f * dt; if (s.padPh2 > twoPi) s.padPh2 -= twoPi;
+                s.padPh3 += twoPi * 220.4f * dt; if (s.padPh3 > twoPi) s.padPh3 -= twoPi;
+                float padLfo = 0.65f + 0.35f * MathF.Sin(s.ph * 0.9f);
+                float pad = (MathF.Sin(s.padPh1) * 0.45f + MathF.Sin(s.padPh2) * 0.32f + MathF.Sin(s.padPh3) * 0.23f) * padLfo;
+                amb += pad * 0.28f;
+            }
+
+            // 10. Fireworks night bed
+            if (hasFireworks) amb += s.brown * 0.45f;
+
+            // 11. Confetti: bright festive sparkle chimes
+            if (hasConfetti)
+            {
+                s.lpBreeze += (pink - s.lpBreeze) * 0.04f;
+                amb += s.lpBreeze * 0.30f;
+                if ((s.rng % 13000u) == 0 && s.chimeEnv < 0.08f)
+                {
+                    s.chimeEnv = 0.48f;
+                    s.chimeFreq = PentatonicHz[s.rng % (uint)PentatonicHz.Length] * 1.25f;
+                }
+            }
+
+            float sample = amb * mixNorm * tierMul * 2100f;
+
+            // --- Live Effect-Synced Event Voices ---
+            // Thunder rumble + lightning crackle (synced with StormFlash)
+            if (s.thunderEnv > 0.002f)
+            {
+                s.thunderPh += twoPi * (56f + 26f * s.thunderEnv) * dt;
+                if (s.thunderPh > twoPi) s.thunderPh -= twoPi;
+                float rumble = (MathF.Sin(s.thunderPh) * 0.55f + s.brown * 1.45f) * s.thunderEnv;
+                float crackle = white * s.thunderCrackle * 0.95f;
+                sample += (rumble + crackle) * 6200f;
+                s.thunderEnv *= 0.99993f;
+                s.thunderCrackle *= 0.9994f;
+            }
+
+            // Firework rocket launch whistle (synced with InitRocket)
+            if (s.fwWhistleEnv > 0.002f)
+            {
+                s.fwWhistleFreq += 2400f * dt;
+                s.fwWhistlePh += twoPi * s.fwWhistleFreq * dt;
+                if (s.fwWhistlePh > twoPi) s.fwWhistlePh -= twoPi;
+                sample += (MathF.Sin(s.fwWhistlePh) * 0.65f + (white - s.lpRain) * 0.35f) * s.fwWhistleEnv * 2200f;
+                s.fwWhistleEnv *= 0.9996f;
+            }
+
+            // Firework burst boom + sparkling crackle (synced with SpawnFireworkBurst)
+            if (s.fwBoomEnv > 0.002f || s.fwCrackleEnv > 0.002f)
+            {
+                s.fwBoomPh += twoPi * (44f + 42f * s.fwBoomEnv) * dt;
+                if (s.fwBoomPh > twoPi) s.fwBoomPh -= twoPi;
+                float boom = (MathF.Sin(s.fwBoomPh) + s.brown * 0.8f) * s.fwBoomEnv * 4800f;
+                float crackle = (((s.rng & 7u) == 0) ? white : 0f) * s.fwCrackleEnv * 3400f;
+                sample += boom + crackle;
+                s.fwBoomEnv *= 0.99965f;
+                s.fwCrackleEnv *= 0.99945f;
+            }
+
+            // Bubble pop (rising pitch bloop, synced with Bubbles + click)
+            if (s.bubbleEnv > 0.002f)
+            {
+                s.bubbleFreq += 9500f * dt;
+                s.bubblePh += twoPi * s.bubbleFreq * dt;
+                if (s.bubblePh > twoPi) s.bubblePh -= twoPi;
+                sample += MathF.Sin(s.bubblePh) * s.bubbleEnv * 2400f;
+                s.bubbleEnv *= 0.9978f;
+            }
+
+            // Water splash (synced with SpawnSplash waterSplash)
+            if (s.splashEnv > 0.002f)
+            {
+                s.splashLp += (white - s.splashLp) * 0.42f;
+                sample += (white - s.splashLp * 0.5f) * s.splashEnv * 2100f;
+                s.splashEnv *= 0.9985f;
+            }
+
+            // Raindrop plink
+            if (s.dropEnv > 0.002f)
+            {
+                s.dropPh += twoPi * s.dropFreq * dt;
+                if (s.dropPh > twoPi) s.dropPh -= twoPi;
+                sample += MathF.Sin(s.dropPh) * s.dropEnv * 1450f;
+                s.dropEnv *= 0.9972f;
+            }
+
+            // Birdsong chirp
+            if (s.birdEnv > 0.002f)
+            {
+                s.birdFreq = Math.Clamp(s.birdFreq + s.birdSlope * dt, 1500f, 3800f);
+                s.birdPh += twoPi * s.birdFreq * dt;
+                if (s.birdPh > twoPi) s.birdPh -= twoPi;
+                sample += MathF.Sin(s.birdPh) * s.birdEnv * 1500f;
+                s.birdEnv *= 0.9988f;
+            }
+
+            // Wind chime / crystal sparkle
+            if (s.chimeEnv > 0.002f)
+            {
+                s.chimePh += twoPi * s.chimeFreq * dt;
+                if (s.chimePh > twoPi) s.chimePh -= twoPi;
+                sample += (MathF.Sin(s.chimePh) * 0.8f + MathF.Sin(s.chimePh * 2f) * 0.2f) * s.chimeEnv * 1750f;
+                s.chimeEnv *= 0.99965f;
+            }
+
+            // Soft limiter so mixed weathers + thunder/fireworks never clip harshly
+            sample = sample / (1f + MathF.Abs(sample) * 0.000042f);
+            p[i] = (short)Math.Clamp((int)sample, -22000, 22000);
         }
     }
 }
@@ -7236,7 +7549,7 @@ static unsafe class Program
         autoPauseFsOn = Setting("autoPauseFs");
         hotkeyOn = SettingDefaultTrue("hotkeyOn");
         multiMonitorOn = Setting("multiMon");
-        soundOn = Setting("cozySound");
+        soundOn = SettingDefaultTrue("cozySound");
         liveWeatherOn = Setting("liveWeather");
         for (int wi = 0; wi < wpVariants.Length; wi++) wpVariants[wi] = Math.Clamp(SettingInt($"wpVar_{wi}", 0), 0, WallpapersPerScene - 1);
         if (multiMonitorOn) ApplyOverlayBounds(resizeWorld: false);
@@ -7314,7 +7627,7 @@ static unsafe class Program
             world.SetLayerLevel(savedLayer);
         SyncSceneWallpaper(force: true);
         SyncHotkey();
-        CozySound.Sync(soundOn && !paused && !fsPaused, world.WallpaperScene);
+        CozySound.Sync(soundOn && !paused && !fsPaused, world.ActiveSoundMask, world.WallpaperScene, world.IntensityTier, world.CurrentWind);
         if (liveWeatherOn) TriggerLiveWeatherFetch();
 
         ShowWindow(overlay, SW_SHOWNOACTIVATE);
@@ -7397,7 +7710,7 @@ static unsafe class Program
         if (paused) { EndDrag(); SetCatching(false); }
         UpdateTimerResolution();
         ShowWindow(overlay, (paused || fsPaused) ? SW_HIDE : SW_SHOWNOACTIVATE);
-        CozySound.Sync(soundOn && !paused && !fsPaused, world.WallpaperScene);
+        CozySound.Sync(soundOn && !paused && !fsPaused, world.ActiveSoundMask, world.WallpaperScene, world.IntensityTier, world.CurrentWind);
     }
 
     static void SyncHotkey()
@@ -7473,7 +7786,7 @@ static unsafe class Program
             if (fsPaused) { EndDrag(); SetCatching(false); }
             UpdateTimerResolution();
             ShowWindow(overlay, (paused || fsPaused) ? SW_HIDE : SW_SHOWNOACTIVATE);
-            CozySound.Sync(soundOn && !paused && !fsPaused, world.WallpaperScene);
+            CozySound.Sync(soundOn && !paused && !fsPaused, world.ActiveSoundMask, world.WallpaperScene, world.IntensityTier, world.CurrentWind);
         }
     }
 
@@ -7723,7 +8036,7 @@ static unsafe class Program
         if (dragging && !mouseDown) EndDrag();
         world.Update(dt, ReadWindows, ReadGroundSpans, mouseX, mouseY);
         SyncSceneWallpaper();
-        CozySound.Sync(soundOn && !paused && !fsPaused, world.WallpaperScene);
+        CozySound.Sync(soundOn && !paused && !fsPaused, world.ActiveSoundMask, world.WallpaperScene, world.IntensityTier, world.CurrentWind);
         SetCatching(world.WantsMouse(mouseX, mouseY));
         Render.World((uint*)bits, bw, bh, world, scale);
 
@@ -8080,7 +8393,7 @@ static unsafe class Program
 
         liveWeatherOn = false;
         lock (lwLock) liveWeatherLabel = "Live Weather: Off";
-        soundOn = false;
+        soundOn = true;
         autoPauseFsOn = false;
         hotkeyOn = true;
         sceneWallpaperOn = true;
@@ -8929,7 +9242,7 @@ static unsafe class Program
                     world.SetScene(sk);
                     SaveSceneAndMixSettings();
                     SyncSceneWallpaper(force: true);
-                    CozySound.Sync(soundOn && !paused && !fsPaused, world.WallpaperScene);
+                    CozySound.Sync(soundOn && !paused && !fsPaused, world.ActiveSoundMask, world.WallpaperScene, world.IntensityTier, world.CurrentWind);
                 }));
             }
 
@@ -8955,7 +9268,7 @@ static unsafe class Program
                 world.ToggleMixMode();
                 SaveSceneAndMixSettings();
                 SyncSceneWallpaper(force: true);
-                CozySound.Sync(soundOn && !paused && !fsPaused, world.WallpaperScene);
+                CozySound.Sync(soundOn && !paused && !fsPaused, world.ActiveSoundMask, world.WallpaperScene, world.IntensityTier, world.CurrentWind);
             });
 
             // Atmosphere & Wallpaper Section (clean 3-up row + spacious Wallpaper selector)
@@ -9357,11 +9670,11 @@ static unsafe class Program
                 if (liveWeatherOn) TriggerLiveWeatherFetch();
                 else lock (lwLock) liveWeatherLabel = "Live Weather: Off";
             });
-            DrawMiniToggle(b, pad + mw2 + 8f, 230f, mw2, 33f, "snd_on", "Cozy Sound", soundOn, () =>
+            DrawMiniToggle(b, pad + mw2 + 8f, 230f, mw2, 33f, "snd_on", "Weather Sound", soundOn, () =>
             {
                 soundOn = !soundOn;
                 SaveSetting("cozySound", soundOn);
-                CozySound.Sync(soundOn && !paused && !fsPaused, world.WallpaperScene);
+                CozySound.Sync(soundOn && !paused && !fsPaused, world.ActiveSoundMask, world.WallpaperScene, world.IntensityTier, world.CurrentWind);
             });
             DrawMiniToggle(b, pad, 269f, mw2, 33f, "fs_on", "FS Auto-Pause", autoPauseFsOn, () =>
             {
