@@ -3436,6 +3436,20 @@ sealed class SnowWorld
         return false;
     }
 
+    void GetGroundBounds(float pad, out float minX, out float maxX)
+    {
+        if (Grounds.Count == 0) { minX = pad; maxX = MathF.Max(pad, W - pad); return; }
+        float gMin = float.MaxValue, gMax = float.MinValue;
+        for (int i = 0; i < Grounds.Count; i++)
+        {
+            gMin = MathF.Min(gMin, Grounds[i].MinX);
+            gMax = MathF.Max(gMax, Grounds[i].MinX + Grounds[i].Width);
+        }
+        minX = gMin + pad;
+        maxX = gMax - pad;
+        if (minX > maxX) minX = maxX = (gMin + gMax) * 0.5f;
+    }
+
     bool TryGetSurface(long id, out Pile pile, out int orderIndex, float x = float.NaN)
     {
         if (id == GroundId)
@@ -3781,18 +3795,39 @@ sealed class SnowWorld
 
         if (Crane.EdgePause > 0) { Crane.EdgePause -= dt; return; }
 
-        float minX = p.MinX + 20, maxX = p.MinX + p.Width - 20;
-        if (minX > maxX) minX = maxX = p.MinX + p.Width * 0.5f;
+        float minX, maxX;
+        if (Crane.SurfaceId == GroundId) GetGroundBounds(20f, out minX, out maxX);
+        else
+        {
+            minX = p.MinX + 20; maxX = p.MinX + p.Width - 20;
+            if (minX > maxX) minX = maxX = p.MinX + p.Width * 0.5f;
+        }
 
         // Keep pushing in Dir if carrying snow or if snow lies ahead; otherwise turn around if snow is behind
-        if (Crane.BladeSnow <= 0.1f && !HasSnowAhead(p, Crane.X, Crane.Dir, Cfg.CraneMinSnow) &&
-            HasSnowAhead(p, Crane.X, -Crane.Dir, Cfg.CraneMinSnow))
+        bool snowAhead = HasSnowAhead(p, Crane.X, Crane.Dir, Cfg.CraneMinSnow);
+        bool snowBehind = HasSnowAhead(p, Crane.X, -Crane.Dir, Cfg.CraneMinSnow);
+        bool anyGroundSnow = false;
+        if (Crane.SurfaceId == GroundId && Grounds.Count > 1)
+        {
+            for (int gi = 0; gi < Grounds.Count; gi++)
+            {
+                var g = Grounds[gi];
+                if (g == p) continue;
+                bool isAhead = (g.MinX + g.Width * 0.5f - Crane.X) * Crane.Dir > 0;
+                if (FindSnowiestColumn(g, Crane.X, Cfg.CraneMinSnow, out _))
+                {
+                    anyGroundSnow = true;
+                    if (isAhead) snowAhead = true; else snowBehind = true;
+                }
+            }
+        }
+        if (Crane.BladeSnow <= 0.1f && !snowAhead && snowBehind)
         {
             Crane.Dir = -Crane.Dir;
         }
 
         float targetEdge = Crane.Dir > 0 ? maxX : minX;
-        bool hasAnySnow = Crane.BladeSnow > 0.1f || FindSnowiestColumn(p, Crane.X, Cfg.CraneMinSnow, out _);
+        bool hasAnySnow = Crane.BladeSnow > 0.1f || anyGroundSnow || FindSnowiestColumn(p, Crane.X, Cfg.CraneMinSnow, out _);
         float speed = (hasAnySnow ? Cfg.CraneSpeed * 1.15f : Cfg.CraneSpeed * 0.6f) * Crane.SpeedMultiplier;
 
         float oldX = Crane.X;
@@ -4325,8 +4360,13 @@ sealed class SnowWorld
             }
             b.SurfaceOrderIndex = surfIdx;
             b.Y = surf.TopY;
-            float minX = surf.MinX + 18f, maxX = surf.MinX + surf.Width - 18f;
-            if (minX > maxX) minX = maxX = surf.MinX + surf.Width * 0.5f;
+            float minX, maxX;
+            if (b.SurfaceId == GroundId) GetGroundBounds(18f, out minX, out maxX);
+            else
+            {
+                minX = surf.MinX + 18f; maxX = surf.MinX + surf.Width - 18f;
+                if (minX > maxX) minX = maxX = surf.MinX + surf.Width * 0.5f;
+            }
 
             // React playfully when mouse passes very close
             float mdx = b.X - MouseX, mdy = (b.Y - 12f) - MouseY;
