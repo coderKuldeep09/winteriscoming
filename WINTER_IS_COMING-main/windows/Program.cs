@@ -6830,17 +6830,21 @@ static unsafe class CozySound
     struct SynthState
     {
         public uint rng;
-        public float p0, p1, p2, brown, lpRain, lpBreeze, lpRustle, windBp1, windBp2, ph;
-        public float thunderEnv, thunderCrackle, thunderPh;
-        public float fwWhistleEnv, fwWhistlePh, fwWhistleFreq;
+        public float p0, p1, p2, p3, p4, p5, p6, brown;
+        public float lp1, lp2, hp1, dcPrevIn, dcPrevOut;
+        public float svfLow, svfBand;
+        public float lfo1, lfo2;
+        public float gSnow, gRain, gStorm, gWind, gSun, gStars, gLeaves, gBlossoms, gBubbles, gFireflies, gFireworks, gAurora, gConfetti;
+        public float thunderEnv, thunderAtk, thunderPh, thunderSubLp;
+        public float fwWhistleEnv, fwWhistleAtk, fwWhistlePh, fwWhistleFreq;
         public float fwBoomEnv, fwBoomPh, fwCrackleEnv;
-        public float bubbleEnv, bubblePh, bubbleFreq;
-        public float splashEnv, splashLp;
+        public float bubbleEnv, bubbleAtk, bubblePh, bubbleFreq;
+        public float splashEnv, splashAtk, splashLp;
         public float dropEnv, dropPh, dropFreq;
-        public float birdEnv, birdPh, birdFreq, birdSlope;
+        public float birdEnv, birdAtk, birdPh, birdFreq, birdSlope;
         public float cricketEnv, cricketPh, cricketGate;
-        public float chimeEnv, chimePh, chimeFreq;
-        public float leafEnv;
+        public float chimeEnv, chimeAtk, chimePh, chimeFreq;
+        public float leafEnv, leafLp, leafHp;
         public float padPh1, padPh2, padPh3;
     }
 
@@ -6883,7 +6887,7 @@ static unsafe class CozySound
         stopRequested = false;
         thunderPending = fwLaunchPending = fwBurstPending = bubblePending = splashPending = 0;
         active = true;
-        worker = new System.Threading.Thread(Run) { IsBackground = true, Name = "CozySound" };
+        worker = new System.Threading.Thread(Run) { IsBackground = true, Name = "CozySound", Priority = System.Threading.ThreadPriority.AboveNormal };
         worker.Start();
     }
 
@@ -6898,7 +6902,7 @@ static unsafe class CozySound
     static void Run()
     {
         IntPtr hwo = IntPtr.Zero;
-        const int sr = 22050, chunkSamples = 1024, bufCount = 4;
+        const int sr = 44100, chunkSamples = 2048, bufCount = 4;
         IntPtr* hdrs = stackalloc IntPtr[bufCount];
         IntPtr* bufs = stackalloc IntPtr[bufCount];
         for (int i = 0; i < bufCount; i++) { hdrs[i] = IntPtr.Zero; bufs[i] = IntPtr.Zero; }
@@ -6930,7 +6934,7 @@ static unsafe class CozySound
             {
                 for (int i = 0; i < bufCount; i++)
                     CheckBuffer(hwo, hdrs[i], bufs[i], chunkSamples, hdrSize, ref st);
-                System.Threading.Thread.Sleep(14);
+                System.Threading.Thread.Sleep(10);
             }
         }
         catch { active = false; }
@@ -6977,26 +6981,27 @@ static unsafe class CozySound
 
     static void FillChunk(IntPtr dst, int n, ref SynthState s)
     {
-        const float dt = 1f / 22050f;
+        const float sr = 44100f;
+        const float dt = 1f / sr;
         const float twoPi = MathF.PI * 2f;
         int mask = targetMask;
         int tier = targetTier;
-        float tierMul = tier == 0 ? 0.62f : (tier >= 2 ? 1.28f : 1.0f);
+        float tierMul = tier == 0 ? 0.65f : (tier >= 2 ? 1.25f : 1.0f);
         float wNorm = targetWindNorm;
 
-        bool hasSnow = (mask & (1 << (int)SceneKind.Snow)) != 0;
-        bool hasRain = (mask & (1 << (int)SceneKind.Rain)) != 0;
-        bool hasStorm = (mask & (1 << (int)SceneKind.Storm)) != 0;
-        bool hasWind = (mask & (1 << (int)SceneKind.Wind)) != 0;
-        bool hasSun = (mask & (1 << (int)SceneKind.Sun)) != 0;
-        bool hasStars = (mask & (1 << (int)SceneKind.Stars)) != 0;
-        bool hasLeaves = (mask & (1 << (int)SceneKind.Leaves)) != 0;
-        bool hasBlossoms = (mask & (1 << (int)SceneKind.Blossoms)) != 0;
-        bool hasBubbles = (mask & (1 << (int)SceneKind.Bubbles)) != 0;
-        bool hasFireflies = (mask & (1 << (int)SceneKind.Fireflies)) != 0;
-        bool hasFireworks = (mask & (1 << (int)SceneKind.Fireworks)) != 0;
-        bool hasAurora = (mask & (1 << (int)SceneKind.Aurora)) != 0;
-        bool hasConfetti = (mask & (1 << (int)SceneKind.Confetti)) != 0;
+        float tSnow = (mask & (1 << (int)SceneKind.Snow)) != 0 ? 1f : 0f;
+        float tRain = (mask & (1 << (int)SceneKind.Rain)) != 0 ? 1f : 0f;
+        float tStorm = (mask & (1 << (int)SceneKind.Storm)) != 0 ? 1f : 0f;
+        float tWind = (mask & (1 << (int)SceneKind.Wind)) != 0 ? 1f : 0f;
+        float tSun = (mask & (1 << (int)SceneKind.Sun)) != 0 ? 1f : 0f;
+        float tStars = (mask & (1 << (int)SceneKind.Stars)) != 0 ? 1f : 0f;
+        float tLeaves = (mask & (1 << (int)SceneKind.Leaves)) != 0 ? 1f : 0f;
+        float tBlossoms = (mask & (1 << (int)SceneKind.Blossoms)) != 0 ? 1f : 0f;
+        float tBubbles = (mask & (1 << (int)SceneKind.Bubbles)) != 0 ? 1f : 0f;
+        float tFireflies = (mask & (1 << (int)SceneKind.Fireflies)) != 0 ? 1f : 0f;
+        float tFireworks = (mask & (1 << (int)SceneKind.Fireworks)) != 0 ? 1f : 0f;
+        float tAurora = (mask & (1 << (int)SceneKind.Aurora)) != 0 ? 1f : 0f;
+        float tConfetti = (mask & (1 << (int)SceneKind.Confetti)) != 0 ? 1f : 0f;
 
         int activeCount = System.Numerics.BitOperations.PopCount((uint)mask);
         float mixNorm = activeCount > 1 ? 1f / MathF.Sqrt(activeCount) : 1f;
@@ -7004,261 +7009,295 @@ static unsafe class CozySound
         if (System.Threading.Interlocked.Exchange(ref thunderPending, 0) > 0)
         {
             s.thunderEnv = 1.0f;
-            s.thunderCrackle = 0.85f;
+            s.thunderAtk = 0.0f;
         }
         if (System.Threading.Interlocked.Exchange(ref fwLaunchPending, 0) > 0)
         {
-            s.fwWhistleEnv = 0.75f;
-            s.fwWhistleFreq = 520f + (s.rng & 0xFF);
+            s.fwWhistleEnv = 0.65f;
+            s.fwWhistleAtk = 0.0f;
+            s.fwWhistleFreq = 480f + (s.rng % 180u);
         }
         if (System.Threading.Interlocked.Exchange(ref fwBurstPending, 0) > 0)
         {
-            s.fwBoomEnv = 1.0f;
-            s.fwCrackleEnv = 0.90f;
+            s.fwBoomEnv = 0.95f;
+            s.fwCrackleEnv = 0.72f;
         }
         if (System.Threading.Interlocked.Exchange(ref bubblePending, 0) > 0)
         {
-            s.bubbleEnv = 0.95f;
-            s.bubbleFreq = 290f + (s.rng % 140u);
+            s.bubbleEnv = 0.88f;
+            s.bubbleAtk = 0.0f;
+            s.bubbleFreq = 260f + (s.rng % 140u);
         }
         if (System.Threading.Interlocked.Exchange(ref splashPending, 0) > 0)
         {
-            s.splashEnv = MathF.Max(s.splashEnv, 0.72f);
+            s.splashEnv = MathF.Max(s.splashEnv, 0.68f);
+            s.splashAtk = 0.0f;
         }
 
+        const float smooth = 0.00075f;
         short* p = (short*)dst;
         for (int i = 0; i < n; i++)
         {
+            // Smooth per-scene gain crossfade (no clicks on scene switch)
+            s.gSnow += (tSnow - s.gSnow) * smooth;
+            s.gRain += (tRain - s.gRain) * smooth;
+            s.gStorm += (tStorm - s.gStorm) * smooth;
+            s.gWind += (tWind - s.gWind) * smooth;
+            s.gSun += (tSun - s.gSun) * smooth;
+            s.gStars += (tStars - s.gStars) * smooth;
+            s.gLeaves += (tLeaves - s.gLeaves) * smooth;
+            s.gBlossoms += (tBlossoms - s.gBlossoms) * smooth;
+            s.gBubbles += (tBubbles - s.gBubbles) * smooth;
+            s.gFireflies += (tFireflies - s.gFireflies) * smooth;
+            s.gFireworks += (tFireworks - s.gFireworks) * smooth;
+            s.gAurora += (tAurora - s.gAurora) * smooth;
+            s.gConfetti += (tConfetti - s.gConfetti) * smooth;
+
+            // Clean, accurate Paul Kellet pink noise + warm brown noise at 44.1 kHz
             float white = NextRand(ref s.rng);
-            s.p0 = 0.99765f * s.p0 + white * 0.099046f;
-            s.p1 = 0.96300f * s.p1 + white * 0.2965164f;
-            s.p2 = 0.57000f * s.p2 + white * 1.0526913f;
-            float pink = (s.p0 + s.p1 + s.p2 + white * 0.1848f) * 0.20f;
-            s.brown = (s.brown + white * 0.028f) * 0.992f;
-            s.ph += 0.00022f;
-            if (s.ph > twoPi) s.ph -= twoPi;
+            s.p0 = 0.99886f * s.p0 + white * 0.0555179f;
+            s.p1 = 0.99332f * s.p1 + white * 0.0750759f;
+            s.p2 = 0.96900f * s.p2 + white * 0.1538520f;
+            s.p3 = 0.86650f * s.p3 + white * 0.3104856f;
+            s.p4 = 0.55000f * s.p4 + white * 0.5329522f;
+            s.p5 = -0.7616f * s.p5 - white * 0.0168980f;
+            float pink = (s.p0 + s.p1 + s.p2 + s.p3 + s.p4 + s.p5 + s.p6 + white * 0.5362f) * 0.11f;
+            s.p6 = white * 0.115926f;
+            s.brown = (s.brown + white * 0.014f) * 0.996f;
+
+            // Smooth independent LFOs (never wrap discontinuously)
+            s.lfo1 += twoPi * 0.13f * dt; if (s.lfo1 >= twoPi) s.lfo1 -= twoPi;
+            s.lfo2 += twoPi * 0.07f * dt; if (s.lfo2 >= twoPi) s.lfo2 -= twoPi;
+
+            // Shared smooth low-pass air & rain filters
+            s.lp1 += (pink - s.lp1) * 0.022f;       // ~155 Hz silky low breeze
+            s.lp2 += (pink - s.lp2) * 0.19f;        // ~1500 Hz warm rain body
+            s.hp1 += (s.lp2 - s.hp1) * 0.018f;      // high-pass above ~130 Hz for clean rain
+            float cleanRain = s.lp2 - s.hp1;
 
             float amb = 0f;
 
-            // 1. Snow: warm muffled winter hush + soft high crystalline shimmer
-            if (hasSnow)
+            // 1. Snow: silky quiet winter hush + rare soft crystal chime
+            if (s.gSnow > 0.002f)
             {
-                s.lpBreeze += (pink - s.lpBreeze) * 0.035f;
-                amb += (s.brown * 0.85f + s.lpBreeze * 0.45f) * 0.90f;
-                if ((s.rng % 32000u) == 0 && s.chimeEnv < 0.05f)
+                amb += (s.brown * 0.55f + s.lp1 * 0.35f) * s.gSnow;
+                if ((s.rng % 75000u) == 0 && s.chimeEnv < 0.03f)
                 {
-                    s.chimeEnv = 0.28f;
-                    s.chimeFreq = 1320f + (s.rng % 640u);
-                }
-            }
-
-            // 2. Rain / Storm: pattering rain + droplet plinks + deep storm rumble
-            if (hasRain || hasStorm)
-            {
-                s.lpRain += (pink - s.lpRain) * (hasStorm ? 0.28f : 0.20f);
-                float rainTex = (pink - s.lpRain) * 0.55f + s.lpRain * 0.75f;
-                float rainGain = hasStorm ? 1.55f : 1.08f;
-                amb += rainTex * rainGain;
-                if (hasStorm) amb += s.brown * 1.15f;
-                uint dropChance = hasStorm ? 6200u : 8800u;
-                if ((s.rng % dropChance) == 0 && s.dropEnv < 0.08f)
-                {
-                    s.dropEnv = 0.45f;
-                    s.dropFreq = 720f + (s.rng % 980u);
-                }
-            }
-
-            // 3. Wind: resonant howling wind modulated by live CurrentWind
-            if (hasWind || hasStorm)
-            {
-                float gust = MathF.Min(1.5f, MathF.Abs(wNorm) + (hasWind ? 0.45f : 0.25f));
-                float cut = Math.Clamp(0.032f + 0.025f * gust + 0.012f * MathF.Sin(s.ph * 2.1f), 0.02f, 0.11f);
-                s.windBp1 += (pink - s.windBp1) * cut;
-                s.windBp2 += (s.windBp1 - s.windBp2) * cut;
-                float howl = (s.windBp1 - s.windBp2 * 0.55f) * (1.25f + 0.95f * gust);
-                amb += howl * (hasWind ? 1.35f : 0.75f);
-            }
-
-            // 4. Sun: gentle summer breeze + birdsong chirps
-            if (hasSun)
-            {
-                s.lpBreeze += (pink - s.lpBreeze) * 0.045f;
-                amb += s.lpBreeze * 0.55f;
-                if ((s.rng % 26000u) == 0 && s.birdEnv < 0.05f)
-                {
-                    s.birdEnv = 0.72f;
-                    s.birdFreq = 2100f + (s.rng % 900u);
-                    s.birdSlope = ((s.rng & 1u) == 0 ? 1800f : -1400f);
-                }
-            }
-
-            // 5. Stars / Fireflies: calm night air + rhythmic crickets
-            if (hasStars || hasFireflies)
-            {
-                amb += s.brown * 0.55f;
-                s.cricketGate += dt * (hasFireflies ? 2.4f : 1.7f);
-                if (s.cricketGate > 1f) s.cricketGate -= 1f;
-                bool pulseOn = s.cricketGate < 0.36f && (((int)(s.cricketGate * 28f)) & 1) == 0;
-                float targetCr = pulseOn ? 0.32f : 0f;
-                s.cricketEnv += (targetCr - s.cricketEnv) * 0.03f;
-                s.cricketPh += twoPi * (hasFireflies ? 4150f : 4480f) * dt;
-                if (s.cricketPh > twoPi) s.cricketPh -= twoPi;
-                amb += MathF.Sin(s.cricketPh) * s.cricketEnv * 0.38f;
-                if (hasStars && (s.rng % 36000u) == 0 && s.chimeEnv < 0.05f)
-                {
-                    s.chimeEnv = 0.24f;
+                    s.chimeEnv = 0.24f; s.chimeAtk = 0f;
                     s.chimeFreq = PentatonicHz[s.rng % (uint)PentatonicHz.Length] * 1.5f;
                 }
             }
 
-            // 6. Leaves: crisp autumn breeze + dry leaf rustles
-            if (hasLeaves)
+            // 2. Rain & Storm: natural pattering rain + droplet plips + storm rumble
+            float rainActive = MathF.Max(s.gRain, s.gStorm);
+            if (rainActive > 0.002f)
             {
-                s.lpBreeze += (pink - s.lpBreeze) * 0.055f;
-                amb += s.lpBreeze * 0.58f;
-                if ((s.rng % 9500u) == 0) s.leafEnv = MathF.Max(s.leafEnv, 0.55f + 0.35f * MathF.Abs(wNorm));
-                s.lpRustle += (white - s.lpRustle) * 0.32f;
-                amb += (white - s.lpRustle) * s.leafEnv * 0.42f;
-                s.leafEnv *= 0.9992f;
+                float rainAmt = s.gRain * 0.95f + s.gStorm * 1.25f;
+                amb += cleanRain * rainAmt + s.brown * s.gStorm * 0.85f;
+                uint dropChance = s.gStorm > 0.4f ? 11000u : 16000u;
+                if ((s.rng % dropChance) == 0 && s.dropEnv < 0.04f)
+                {
+                    s.dropEnv = 0.32f;
+                    s.dropFreq = 780f + (s.rng % 920u);
+                }
             }
 
-            // 7. Blossoms: soft spring breeze + pentatonic wind chimes
-            if (hasBlossoms)
+            // 3. Wind: State-Variable Band-Pass Filter (smooth howling breeze, zero ringing/beating)
+            float windActive = MathF.Max(s.gWind, s.gStorm * 0.65f);
+            if (windActive > 0.002f)
             {
-                s.lpBreeze += (pink - s.lpBreeze) * 0.045f;
-                amb += s.lpBreeze * 0.48f;
-                if ((s.rng % 22000u) == 0 && s.chimeEnv < 0.08f)
+                float gust = MathF.Min(1.5f, MathF.Abs(wNorm) + (s.gWind > 0.2f ? 0.35f : 0.20f));
+                float freq = 210f + 190f * gust + 55f * MathF.Sin(s.lfo1);
+                float f = MathF.Min(0.18f, 2f * MathF.Sin(MathF.PI * freq * dt));
+                const float q = 0.48f; // 1/Q (damping) -> gentle airy resonance
+                float hp = pink - s.svfLow - q * s.svfBand;
+                s.svfBand += f * hp;
+                s.svfLow += f * s.svfBand;
+                amb += s.svfBand * (0.85f + 0.75f * gust) * windActive;
+            }
+
+            // 4. Sun: gentle warm breeze + smooth melodic birdsong
+            if (s.gSun > 0.002f)
+            {
+                amb += s.lp1 * 0.42f * s.gSun;
+                if ((s.rng % 52000u) == 0 && s.birdEnv < 0.03f)
                 {
-                    s.chimeEnv = 0.50f;
+                    s.birdEnv = 0.55f; s.birdAtk = 0f;
+                    s.birdFreq = 2000f + (s.rng % 850u);
+                    s.birdSlope = ((s.rng & 1u) == 0 ? 1600f : -1300f);
+                }
+            }
+
+            // 5. Stars / Fireflies: quiet night air + smooth cosine-gated evening crickets
+            float nightActive = MathF.Max(s.gStars, s.gFireflies);
+            if (nightActive > 0.002f)
+            {
+                amb += s.brown * 0.32f * nightActive;
+                s.cricketGate += dt * (s.gFireflies > s.gStars ? 1.8f : 1.3f);
+                if (s.cricketGate >= 1f) s.cricketGate -= 1f;
+                float crGate = 0f;
+                if (s.cricketGate < 0.30f)
+                {
+                    float sub = (s.cricketGate / 0.30f) * 3f;
+                    float frac = sub - MathF.Floor(sub);
+                    crGate = 0.5f - 0.5f * MathF.Cos(twoPi * frac);
+                }
+                s.cricketEnv += (crGate - s.cricketEnv) * 0.015f;
+                s.cricketPh += twoPi * (s.gFireflies > s.gStars ? 3950f : 4250f) * dt;
+                if (s.cricketPh >= twoPi) s.cricketPh -= twoPi;
+                amb += MathF.Sin(s.cricketPh) * s.cricketEnv * 0.085f * nightActive;
+                if (s.gStars > 0.2f && (s.rng % 85000u) == 0 && s.chimeEnv < 0.03f)
+                {
+                    s.chimeEnv = 0.22f; s.chimeAtk = 0f;
+                    s.chimeFreq = PentatonicHz[s.rng % (uint)PentatonicHz.Length] * 1.5f;
+                }
+            }
+
+            // 6. Leaves: crisp autumn breeze + smooth soft leaf rustle
+            if (s.gLeaves > 0.002f)
+            {
+                amb += s.lp1 * 0.45f * s.gLeaves;
+                if ((s.rng % 20000u) == 0) s.leafEnv = MathF.Max(s.leafEnv, 0.45f + 0.30f * MathF.Abs(wNorm));
+                s.leafLp += (pink - s.leafLp) * 0.26f;
+                s.leafHp += (s.leafLp - s.leafHp) * 0.06f;
+                amb += (s.leafLp - s.leafHp) * s.leafEnv * 0.55f * s.gLeaves;
+                s.leafEnv *= 0.9995f;
+            }
+
+            // 7. Blossoms: soft spring breeze + warm pentatonic wind chimes
+            if (s.gBlossoms > 0.002f)
+            {
+                amb += s.lp1 * 0.38f * s.gBlossoms;
+                if ((s.rng % 48000u) == 0 && s.chimeEnv < 0.04f)
+                {
+                    s.chimeEnv = 0.42f; s.chimeAtk = 0f;
                     s.chimeFreq = PentatonicHz[s.rng % (uint)PentatonicHz.Length];
                 }
             }
 
-            // 8. Bubbles: soft airy hum + gentle rising bubble pops
-            if (hasBubbles)
+            // 8. Bubbles: soft water hum + smooth rising-pitch bubble bloops
+            if (s.gBubbles > 0.002f)
             {
-                amb += s.brown * 0.52f;
-                if ((s.rng % 14000u) == 0 && s.bubbleEnv < 0.06f)
+                amb += s.brown * 0.36f * s.gBubbles;
+                if ((s.rng % 30000u) == 0 && s.bubbleEnv < 0.04f)
                 {
-                    s.bubbleEnv = 0.52f;
-                    s.bubbleFreq = 280f + (s.rng % 180u);
+                    s.bubbleEnv = 0.48f; s.bubbleAtk = 0f;
+                    s.bubbleFreq = 260f + (s.rng % 160u);
                 }
             }
 
-            // 9. Aurora: arctic breeze + ethereal warm harmonic pad
-            if (hasAurora)
+            // 9. Aurora: pure harmonic fifth pad (110 + 165 + 220 Hz, zero beating) + arctic breeze
+            if (s.gAurora > 0.002f)
             {
-                s.lpBreeze += (pink - s.lpBreeze) * 0.032f;
-                amb += s.lpBreeze * 0.42f;
-                s.padPh1 += twoPi * 110.0f * dt; if (s.padPh1 > twoPi) s.padPh1 -= twoPi;
-                s.padPh2 += twoPi * 164.81f * dt; if (s.padPh2 > twoPi) s.padPh2 -= twoPi;
-                s.padPh3 += twoPi * 220.4f * dt; if (s.padPh3 > twoPi) s.padPh3 -= twoPi;
-                float padLfo = 0.65f + 0.35f * MathF.Sin(s.ph * 0.9f);
-                float pad = (MathF.Sin(s.padPh1) * 0.45f + MathF.Sin(s.padPh2) * 0.32f + MathF.Sin(s.padPh3) * 0.23f) * padLfo;
-                amb += pad * 0.28f;
+                amb += s.lp1 * 0.30f * s.gAurora;
+                s.padPh1 += twoPi * 110.0f * dt; if (s.padPh1 >= twoPi) s.padPh1 -= twoPi;
+                s.padPh2 += twoPi * 165.0f * dt; if (s.padPh2 >= twoPi) s.padPh2 -= twoPi;
+                s.padPh3 += twoPi * 220.0f * dt; if (s.padPh3 >= twoPi) s.padPh3 -= twoPi;
+                float padLfo = 0.72f + 0.28f * MathF.Sin(s.lfo2);
+                float pad = (MathF.Sin(s.padPh1) * 0.48f + MathF.Sin(s.padPh2) * 0.32f + MathF.Sin(s.padPh3) * 0.20f) * padLfo;
+                amb += pad * 0.22f * s.gAurora;
             }
 
-            // 10. Fireworks night bed
-            if (hasFireworks) amb += s.brown * 0.45f;
+            // 10. Fireworks quiet night bed
+            if (s.gFireworks > 0.002f) amb += s.brown * 0.28f * s.gFireworks;
 
-            // 11. Confetti: bright festive sparkle chimes
-            if (hasConfetti)
+            // 11. Confetti: bright gentle party chimes
+            if (s.gConfetti > 0.002f)
             {
-                s.lpBreeze += (pink - s.lpBreeze) * 0.04f;
-                amb += s.lpBreeze * 0.30f;
-                if ((s.rng % 13000u) == 0 && s.chimeEnv < 0.08f)
+                amb += s.lp1 * 0.25f * s.gConfetti;
+                if ((s.rng % 28000u) == 0 && s.chimeEnv < 0.04f)
                 {
-                    s.chimeEnv = 0.48f;
+                    s.chimeEnv = 0.38f; s.chimeAtk = 0f;
                     s.chimeFreq = PentatonicHz[s.rng % (uint)PentatonicHz.Length] * 1.25f;
                 }
             }
 
-            float sample = amb * mixNorm * tierMul * 2100f;
+            float sample = amb * mixNorm * tierMul * 2250f;
 
-            // --- Live Effect-Synced Event Voices ---
-            // Thunder rumble + lightning crackle (synced with StormFlash)
+            // --- Live Effect-Synced Event Voices (all with smooth attack ramps, zero clicks) ---
             if (s.thunderEnv > 0.002f)
             {
-                s.thunderPh += twoPi * (56f + 26f * s.thunderEnv) * dt;
-                if (s.thunderPh > twoPi) s.thunderPh -= twoPi;
-                float rumble = (MathF.Sin(s.thunderPh) * 0.55f + s.brown * 1.45f) * s.thunderEnv;
-                float crackle = white * s.thunderCrackle * 0.95f;
-                sample += (rumble + crackle) * 6200f;
-                s.thunderEnv *= 0.99993f;
-                s.thunderCrackle *= 0.9994f;
+                s.thunderAtk = MathF.Min(1f, s.thunderAtk + dt * 16f);
+                s.thunderPh += twoPi * (52f + 22f * s.thunderEnv) * dt;
+                if (s.thunderPh >= twoPi) s.thunderPh -= twoPi;
+                s.thunderSubLp += (pink - s.thunderSubLp) * 0.015f;
+                float rumble = (MathF.Sin(s.thunderPh) * 0.45f + s.thunderSubLp * 1.85f) * s.thunderEnv * s.thunderAtk;
+                sample += rumble * 5600f;
+                s.thunderEnv *= 0.999965f;
             }
 
-            // Firework rocket launch whistle (synced with InitRocket)
             if (s.fwWhistleEnv > 0.002f)
             {
-                s.fwWhistleFreq += 2400f * dt;
+                s.fwWhistleAtk = MathF.Min(1f, s.fwWhistleAtk + dt * 45f);
+                s.fwWhistleFreq += 1900f * dt;
                 s.fwWhistlePh += twoPi * s.fwWhistleFreq * dt;
-                if (s.fwWhistlePh > twoPi) s.fwWhistlePh -= twoPi;
-                sample += (MathF.Sin(s.fwWhistlePh) * 0.65f + (white - s.lpRain) * 0.35f) * s.fwWhistleEnv * 2200f;
-                s.fwWhistleEnv *= 0.9996f;
+                if (s.fwWhistlePh >= twoPi) s.fwWhistlePh -= twoPi;
+                sample += MathF.Sin(s.fwWhistlePh) * s.fwWhistleEnv * s.fwWhistleAtk * 1550f;
+                s.fwWhistleEnv *= 0.99982f;
             }
 
-            // Firework burst boom + sparkling crackle (synced with SpawnFireworkBurst)
             if (s.fwBoomEnv > 0.002f || s.fwCrackleEnv > 0.002f)
             {
-                s.fwBoomPh += twoPi * (44f + 42f * s.fwBoomEnv) * dt;
-                if (s.fwBoomPh > twoPi) s.fwBoomPh -= twoPi;
-                float boom = (MathF.Sin(s.fwBoomPh) + s.brown * 0.8f) * s.fwBoomEnv * 4800f;
-                float crackle = (((s.rng & 7u) == 0) ? white : 0f) * s.fwCrackleEnv * 3400f;
+                s.fwBoomPh += twoPi * (46f + 36f * s.fwBoomEnv) * dt;
+                if (s.fwBoomPh >= twoPi) s.fwBoomPh -= twoPi;
+                float boom = (MathF.Sin(s.fwBoomPh) * 0.7f + s.brown * 0.9f) * s.fwBoomEnv * 4400f;
+                float crackle = (((s.rng & 15u) == 0) ? s.lp2 : 0f) * s.fwCrackleEnv * 2600f;
                 sample += boom + crackle;
-                s.fwBoomEnv *= 0.99965f;
-                s.fwCrackleEnv *= 0.99945f;
+                s.fwBoomEnv *= 0.99982f;
+                s.fwCrackleEnv *= 0.99972f;
             }
 
-            // Bubble pop (rising pitch bloop, synced with Bubbles + click)
             if (s.bubbleEnv > 0.002f)
             {
-                s.bubbleFreq += 9500f * dt;
+                s.bubbleAtk = MathF.Min(1f, s.bubbleAtk + dt * 180f);
+                s.bubbleFreq += 6800f * dt;
                 s.bubblePh += twoPi * s.bubbleFreq * dt;
-                if (s.bubblePh > twoPi) s.bubblePh -= twoPi;
-                sample += MathF.Sin(s.bubblePh) * s.bubbleEnv * 2400f;
-                s.bubbleEnv *= 0.9978f;
+                if (s.bubblePh >= twoPi) s.bubblePh -= twoPi;
+                sample += MathF.Sin(s.bubblePh) * s.bubbleEnv * s.bubbleAtk * 2100f;
+                s.bubbleEnv *= 0.9989f;
             }
 
-            // Water splash (synced with SpawnSplash waterSplash)
             if (s.splashEnv > 0.002f)
             {
-                s.splashLp += (white - s.splashLp) * 0.42f;
-                sample += (white - s.splashLp * 0.5f) * s.splashEnv * 2100f;
-                s.splashEnv *= 0.9985f;
+                s.splashAtk = MathF.Min(1f, s.splashAtk + dt * 120f);
+                s.splashLp += (pink - s.splashLp) * 0.24f;
+                sample += (s.lp2 - s.splashLp * 0.4f) * s.splashEnv * s.splashAtk * 1850f;
+                s.splashEnv *= 0.9992f;
             }
 
-            // Raindrop plink
             if (s.dropEnv > 0.002f)
             {
                 s.dropPh += twoPi * s.dropFreq * dt;
-                if (s.dropPh > twoPi) s.dropPh -= twoPi;
-                sample += MathF.Sin(s.dropPh) * s.dropEnv * 1450f;
-                s.dropEnv *= 0.9972f;
+                if (s.dropPh >= twoPi) s.dropPh -= twoPi;
+                sample += MathF.Sin(s.dropPh) * s.dropEnv * 1100f;
+                s.dropEnv *= 0.9986f;
             }
 
-            // Birdsong chirp
             if (s.birdEnv > 0.002f)
             {
-                s.birdFreq = Math.Clamp(s.birdFreq + s.birdSlope * dt, 1500f, 3800f);
+                s.birdAtk = MathF.Min(1f, s.birdAtk + dt * 95f);
+                s.birdFreq = Math.Clamp(s.birdFreq + s.birdSlope * dt, 1500f, 3600f);
                 s.birdPh += twoPi * s.birdFreq * dt;
-                if (s.birdPh > twoPi) s.birdPh -= twoPi;
-                sample += MathF.Sin(s.birdPh) * s.birdEnv * 1500f;
-                s.birdEnv *= 0.9988f;
+                if (s.birdPh >= twoPi) s.birdPh -= twoPi;
+                sample += MathF.Sin(s.birdPh) * s.birdEnv * s.birdAtk * 1250f;
+                s.birdEnv *= 0.9994f;
             }
 
-            // Wind chime / crystal sparkle
             if (s.chimeEnv > 0.002f)
             {
+                s.chimeAtk = MathF.Min(1f, s.chimeAtk + dt * 75f);
                 s.chimePh += twoPi * s.chimeFreq * dt;
-                if (s.chimePh > twoPi) s.chimePh -= twoPi;
-                sample += (MathF.Sin(s.chimePh) * 0.8f + MathF.Sin(s.chimePh * 2f) * 0.2f) * s.chimeEnv * 1750f;
-                s.chimeEnv *= 0.99965f;
+                if (s.chimePh >= twoPi) s.chimePh -= twoPi;
+                sample += MathF.Sin(s.chimePh) * s.chimeEnv * s.chimeAtk * 1450f;
+                s.chimeEnv *= 0.99984f;
             }
 
-            // Soft limiter so mixed weathers + thunder/fireworks never clip harshly
-            sample = sample / (1f + MathF.Abs(sample) * 0.000042f);
-            p[i] = (short)Math.Clamp((int)sample, -22000, 22000);
+            // DC blocker + soft limiter for crystal-clear output
+            float dcOut = sample - s.dcPrevIn + 0.997f * s.dcPrevOut;
+            s.dcPrevIn = sample;
+            s.dcPrevOut = dcOut;
+            dcOut = dcOut / (1f + MathF.Abs(dcOut) * 0.000045f);
+            p[i] = (short)Math.Clamp((int)dcOut, -20000, 20000);
         }
     }
 }
