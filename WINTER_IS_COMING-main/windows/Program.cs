@@ -7508,7 +7508,8 @@ static unsafe class Program
     static SnowWorld world;
     static readonly Stopwatch clock = Stopwatch.StartNew();
     static double lastT, nextFsCheckAt, nextWeatherAt;
-    static bool paused, fsPaused;
+    static bool paused, fsPaused, fsClipActive;
+    static int fsClipX0, fsClipY0, fsClipX1, fsClipY1;
     static bool highRefresh144, autoPauseFsOn = true, hotkeyOn = true, multiMonitorOn, soundOn, liveWeatherOn;
     static string liveWeatherLabel = "Live Weather: Off";
     static string statusNotice = "";
@@ -7789,6 +7790,8 @@ static unsafe class Program
         if (now < nextFsCheckAt) return;
         nextFsCheckAt = now + 0.65;
         bool wantFs = false;
+        bool wantClip = false;
+        int cx0 = 0, cy0 = 0, cx1 = 0, cy1 = 0;
         if (autoPauseFsOn && !paused)
         {
             try
@@ -7811,7 +7814,20 @@ static unsafe class Program
                                               rc.Right >= mi.rcMonitor.Right && rc.Bottom >= mi.rcMonitor.Bottom;
                                 long style = GetWindowLongPtrW(fg, GWL_STYLE).ToInt64();
                                 bool borderlessOrFull = (style & WS_CAPTION) != WS_CAPTION || covers;
-                                if (covers && borderlessOrFull) wantFs = true;
+                                if (covers && borderlessOrFull)
+                                {
+                                    bool multi = multiMonitorOn && GetSystemMetrics(80) > 1;
+                                    bool coversAll = rc.Left <= vx0 && rc.Top <= vy0 && rc.Right >= vx0 + bw && rc.Bottom >= vy0 + bh;
+                                    if (!multi || coversAll) wantFs = true;
+                                    else
+                                    {
+                                        wantClip = true;
+                                        cx0 = Math.Clamp(mi.rcMonitor.Left - vx0, 0, bw);
+                                        cy0 = Math.Clamp(mi.rcMonitor.Top - vy0, 0, bh);
+                                        cx1 = Math.Clamp(mi.rcMonitor.Right - vx0, 0, bw);
+                                        cy1 = Math.Clamp(mi.rcMonitor.Bottom - vy0, 0, bh);
+                                    }
+                                }
                             }
                         }
                     }
@@ -7819,6 +7835,8 @@ static unsafe class Program
             }
             catch { }
         }
+        fsClipActive = wantClip;
+        fsClipX0 = cx0; fsClipY0 = cy0; fsClipX1 = cx1; fsClipY1 = cy1;
         if (wantFs != fsPaused)
         {
             fsPaused = wantFs;
@@ -8076,8 +8094,18 @@ static unsafe class Program
         world.Update(dt, ReadWindows, ReadGroundSpans, mouseX, mouseY);
         SyncSceneWallpaper();
         CozySound.Sync(soundOn && !paused && !fsPaused, world.ActiveSoundMask, world.WallpaperScene, world.IntensityTier, world.CurrentWind);
-        SetCatching(world.WantsMouse(mouseX, mouseY));
+        bool inFsClip = fsClipActive && mouseX * scale >= fsClipX0 && mouseX * scale < fsClipX1 && mouseY * scale >= fsClipY0 && mouseY * scale < fsClipY1;
+        SetCatching(!inFsClip && world.WantsMouse(mouseX, mouseY));
         Render.World((uint*)bits, bw, bh, world, scale);
+        if (fsClipActive && fsClipX1 > fsClipX0 && fsClipY1 > fsClipY0)
+        {
+            int x0 = Math.Clamp(fsClipX0, 0, bw), x1 = Math.Clamp(fsClipX1, 0, bw);
+            int y0 = Math.Clamp(fsClipY0, 0, bh), y1 = Math.Clamp(fsClipY1, 0, bh);
+            int spanW = x1 - x0;
+            if (spanW > 0)
+                for (int py = y0; py < y1; py++)
+                    new Span<uint>((uint*)bits + py * bw + x0, spanW).Clear();
+        }
 
         if (popup != IntPtr.Zero && IsWindowVisible(popup))
         {
@@ -9719,7 +9747,7 @@ static unsafe class Program
             {
                 autoPauseFsOn = !autoPauseFsOn;
                 SaveSetting("autoPauseFs", autoPauseFsOn);
-                if (!autoPauseFsOn && fsPaused) { fsPaused = false; ShowWindow(overlay, paused ? SW_HIDE : SW_SHOWNOACTIVATE); }
+                if (!autoPauseFsOn) { fsClipActive = false; if (fsPaused) { fsPaused = false; ShowWindow(overlay, paused ? SW_HIDE : SW_SHOWNOACTIVATE); } }
             });
             DrawMiniToggle(b, pad + mw2 + 8f, 269f, mw2, 33f, "hk_on", "Ctrl+Shift+W", hotkeyOn, () =>
             {
