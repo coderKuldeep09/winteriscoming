@@ -7524,8 +7524,8 @@ static unsafe class Program
     static IntPtr overlay, tray, popup, screenDC, memDC, dib, bits, trayIcon, gdipToken;
     static IntPtr popMemDC, popDib, popBits, fontNorm, fontSemi, fontSmall, fontHead;
     static int bw, bh, vx0, vy0, popW, popH;
-    const float PopLogicalW = 416, PopLogicalH = 626;
-    static int activeTab = 0;   // 0=Scene, 1=Effects, 2=Vehicles, 3=Buddies, 4=Focus
+    const float PopLogicalW = 448, PopLogicalH = 564;
+    static int activeTab = 0;   // 0=Scene, 1=Effects, 2=Vehicles, 3=Buddies, 4=Focus, 5=Power
     static string hoverId = "";
     static string activeSlider = null;
     static bool popTracking;
@@ -7840,7 +7840,7 @@ static unsafe class Program
             CozySound.Sync(soundOn && !paused && !fsPaused && !eff, world.ActiveSoundMask, world.WallpaperScene, world.IntensityTier, world.CurrentWind);
         }
         if ((eff != prevEff || autoPowerSaverTriggered != prevAuto || batteryPercent != prevBatt || onBattery != prevOnBatt || hasSystemBattery != prevHasBatt)
-            && popup != IntPtr.Zero && IsWindowVisible(popup) && activeTab == 4)
+            && popup != IntPtr.Zero && IsWindowVisible(popup) && (activeTab == 4 || activeTab == 5))
         {
             InvalidateRect(popup, IntPtr.Zero, false);
         }
@@ -8054,9 +8054,9 @@ static unsafe class Program
                                 break;
                             }
                         }
-                        if (!slid && ly <= 44f)
+                        if (!slid && ly <= 46f)
                         {
-                            activeTab = (activeTab + (notches < 0 ? 1 : 4)) % 5;
+                            activeTab = (activeTab + (notches < 0 ? 1 : 5)) % 6;
                             InvalidateRect(popup, IntPtr.Zero, false);
                         }
                     }
@@ -8834,6 +8834,15 @@ static unsafe class Program
         popTexts.Add((rc, text, gdiCol, font, fmt | 0x800u)); // always DT_NOPREFIX so '&' prints cleanly
     }
 
+    static void DrawPanel(uint* b, float x, float y, float w, float h, float rad = 12f)
+    {
+        float cx = (x + w * 0.5f) * scale, cy = (y + h * 0.5f) * scale;
+        float hw = w * 0.5f * scale, hh = h * 0.5f * scale, rr = rad * scale;
+        Render.RoundRect(b, popW, popH, cx, cy, hw, hh, rr, 0, cx, cy, 1f, 1f, 1f, 0.08f);
+        Render.RoundRect(b, popW, popH, cx, cy, hw - 1.0f * scale, hh - 1.0f * scale, MathF.Max(1f, rr - 1.0f * scale),
+                         0, cx, cy, 0.06f, 0.07f, 0.11f, 0.66f);
+    }
+
     static void DrawCard(uint* b, float x, float y, float w, float h, float rad, bool active, string id, float hoverGlow = 0f)
     {
         bool hov = hoverId == id;
@@ -8843,49 +8852,62 @@ static unsafe class Program
         if (active)
         {
             Render.RoundRect(b, popW, popH, cx, cy, hw, hh, rr, 0, cx, cy,
-                             0.50f + 0.14f * glowAmt, 0.42f + 0.16f * glowAmt, 0.98f, 0.92f);
-            Render.RoundRect(b, popW, popH, cx, cy, hw - 1.5f * scale, hh - 1.5f * scale, MathF.Max(1, rr - 1.5f * scale),
-                             0, cx, cy, 0.14f, 0.13f, 0.25f, 0.80f);
+                             0.56f + 0.10f * glowAmt, 0.50f + 0.10f * glowAmt, 0.98f, 0.72f);
+            Render.RoundRect(b, popW, popH, cx, cy, hw - 1.1f * scale, hh - 1.1f * scale, MathF.Max(1, rr - 1.1f * scale),
+                             0, cx, cy, 0.25f + 0.06f * glowAmt, 0.22f + 0.05f * glowAmt, 0.58f, 0.88f);
         }
         else if (glowAmt > 0.02f)
         {
-            Render.RoundRect(b, popW, popH, cx, cy, hw, hh, rr, 0, cx, cy,
-                             0.38f, 0.56f, 0.96f, 0.60f * glowAmt);
-            Render.RoundRect(b, popW, popH, cx, cy, hw - 1.2f * scale, hh - 1.2f * scale, MathF.Max(1, rr - 1.2f * scale),
-                             0, cx, cy, 0.14f + 0.06f * glowAmt, 0.15f + 0.06f * glowAmt, 0.22f + 0.08f * glowAmt, 0.78f);
+            Render.RoundRect(b, popW, popH, cx, cy, hw, hh, rr, 0, cx, cy, 1f, 1f, 1f, 0.16f * glowAmt);
+            Render.RoundRect(b, popW, popH, cx, cy, hw - 1.0f * scale, hh - 1.0f * scale, MathF.Max(1, rr - 1.0f * scale),
+                             0, cx, cy, 0.14f + 0.04f * glowAmt, 0.16f + 0.04f * glowAmt, 0.24f + 0.05f * glowAmt, 0.80f);
         }
         else
         {
-            Render.RoundRect(b, popW, popH, cx, cy, hw, hh, rr, 0, cx, cy, 0.10f, 0.11f, 0.16f, 0.70f);
+            Render.RoundRect(b, popW, popH, cx, cy, hw, hh, rr, 0, cx, cy, 1f, 1f, 1f, 0.06f);
+            Render.RoundRect(b, popW, popH, cx, cy, hw - 1.0f * scale, hh - 1.0f * scale, MathF.Max(1, rr - 1.0f * scale),
+                             0, cx, cy, 0.09f, 0.10f, 0.15f, 0.76f);
         }
     }
 
     static void DrawToggleRow(uint* b, float x, float y, float w, float h, string id, string label, bool on, Action drawIcon, Action onClick)
     {
-        DrawCard(b, x, y, w, h, 10, false, id);
+        bool hov = hoverId == id;
+        float cx = (x + w * 0.5f) * scale, cy = (y + h * 0.5f) * scale;
+        float hw = w * 0.5f * scale, hh = h * 0.5f * scale, rr = 10f * scale;
+        Render.RoundRect(b, popW, popH, cx, cy, hw, hh, rr, 0, cx, cy,
+                         on ? 0.52f : 1f, on ? 0.46f : 1f, on ? 0.96f : 1f, hov ? 0.18f : (on ? 0.22f : 0.07f));
+        Render.RoundRect(b, popW, popH, cx, cy, hw - 1.0f * scale, hh - 1.0f * scale, MathF.Max(1f, rr - 1.0f * scale),
+                         0, cx, cy, on ? 0.13f : (hov ? 0.13f : 0.09f), on ? 0.14f : (hov ? 0.14f : 0.10f), on ? 0.23f : (hov ? 0.21f : 0.15f), 0.78f);
         popHits.Add((x, y, w, h, id, onClick));
         drawIcon?.Invoke();
-        AddText(x + (drawIcon != null ? 38f : 14f), y, w - 90f, h, label, GdiColor(236, 238, 246), fontSemi, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        AddText(x + (drawIcon != null ? 38f : 13f), y, w - 76f, h, label, on ? GdiColor(248, 250, 255) : GdiColor(214, 218, 232), fontSemi, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
         float sx = (x + w - 26f) * scale, sy = (y + h * 0.5f) * scale;
-        float sw = 17f * scale, sh = 9.5f * scale;
-        if (on) Render.RoundRect(b, popW, popH, sx, sy, sw, sh, sh, 0, sx, sy, 0.45f, 0.37f, 0.96f);
-        else Render.RoundRect(b, popW, popH, sx, sy, sw, sh, sh, 0, sx, sy, 0.27f, 0.28f, 0.34f);
-        float kx = on ? sx + 7.2f * scale : sx - 7.2f * scale;
-        Render.Circle(b, popW, popH, kx, sy, 7.0f * scale, 0.98f, 0.98f, 1.0f);
+        float sw = 16.5f * scale, sh = 9.0f * scale;
+        if (on) Render.RoundRect(b, popW, popH, sx, sy, sw, sh, sh, 0, sx, sy, 0.44f, 0.38f, 0.94f);
+        else Render.RoundRect(b, popW, popH, sx, sy, sw, sh, sh, 0, sx, sy, 0.24f, 0.26f, 0.33f);
+        float kx = on ? sx + 6.8f * scale : sx - 6.8f * scale;
+        Render.Circle(b, popW, popH, kx, sy, 6.6f * scale, 0.98f, 0.98f, 1.0f);
     }
 
     static void DrawMiniToggle(uint* b, float x, float y, float w, float h, string id, string label, bool on, Action onClick)
     {
-        DrawCard(b, x, y, w, h, 9, on, id);
+        bool hov = hoverId == id;
+        float cx = (x + w * 0.5f) * scale, cy = (y + h * 0.5f) * scale;
+        float hw = w * 0.5f * scale, hh = h * 0.5f * scale, rr = 9f * scale;
+        Render.RoundRect(b, popW, popH, cx, cy, hw, hh, rr, 0, cx, cy,
+                         on ? 0.54f : 1f, on ? 0.48f : 1f, on ? 0.96f : 1f, hov ? 0.18f : (on ? 0.24f : 0.07f));
+        Render.RoundRect(b, popW, popH, cx, cy, hw - 1.0f * scale, hh - 1.0f * scale, MathF.Max(1f, rr - 1.0f * scale),
+                         0, cx, cy, on ? 0.14f : (hov ? 0.14f : 0.09f), on ? 0.15f : (hov ? 0.15f : 0.10f), on ? 0.24f : (hov ? 0.21f : 0.15f), 0.78f);
         popHits.Add((x, y, w, h, id, onClick));
-        AddText(x + 10f, y, w - 42f, h, label, on ? GdiColor(255, 255, 255) : GdiColor(200, 202, 218), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        float sx = (x + w - 19f) * scale, sy = (y + h * 0.5f) * scale;
-        float sw = 12f * scale, sh = 6.8f * scale;
-        if (on) Render.RoundRect(b, popW, popH, sx, sy, sw, sh, sh, 0, sx, sy, 0.45f, 0.37f, 0.96f);
-        else Render.RoundRect(b, popW, popH, sx, sy, sw, sh, sh, 0, sx, sy, 0.27f, 0.28f, 0.34f);
+        AddText(x + 11f, y, w - 46f, h, label, on ? GdiColor(248, 250, 255) : GdiColor(196, 200, 218), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        float sx = (x + w - 20f) * scale, sy = (y + h * 0.5f) * scale;
+        float sw = 12f * scale, sh = 6.6f * scale;
+        if (on) Render.RoundRect(b, popW, popH, sx, sy, sw, sh, sh, 0, sx, sy, 0.44f, 0.38f, 0.94f);
+        else Render.RoundRect(b, popW, popH, sx, sy, sw, sh, sh, 0, sx, sy, 0.24f, 0.26f, 0.33f);
         float kx = on ? sx + 4.8f * scale : sx - 4.8f * scale;
-        Render.Circle(b, popW, popH, kx, sy, 4.9f * scale, 0.98f, 0.98f, 1.0f);
+        Render.Circle(b, popW, popH, kx, sy, 4.7f * scale, 0.98f, 0.98f, 1.0f);
     }
 
     static void DrawSegmented(uint* b, float x, float y, float w, float h, string prefix, string[] labels, int activeIdx, Action<int> onPick)
@@ -8924,21 +8946,22 @@ static unsafe class Program
 
         bool hot = activeSlider == id || hoverId == id;
         float bgX = (x + w * 0.5f) * scale, bgY = (y + h * 0.5f) * scale;
-        Render.RoundRect(b, popW, popH, bgX, bgY, w * 0.5f * scale, h * 0.5f * scale, 8 * scale, 0, bgX, bgY, 0.10f, 0.11f, 0.16f, 0.74f);
-        AddText(x + 10f, y, 98f, h, label, GdiColor(208, 212, 230), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        Render.RoundRect(b, popW, popH, bgX, bgY, w * 0.5f * scale, h * 0.5f * scale, 9 * scale, 0, bgX, bgY, 1f, 1f, 1f, hot ? 0.14f : 0.07f);
+        Render.RoundRect(b, popW, popH, bgX, bgY, (w * 0.5f - 1f) * scale, (h * 0.5f - 1f) * scale, 8 * scale, 0, bgX, bgY, 0.09f, 0.10f, 0.15f, 0.78f);
+        AddText(x + 12f, y, 128f, h, label, GdiColor(214, 218, 234), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-        float trX = x + 112f, trW = MathF.Max(40f, w - 166f), trCy = y + h * 0.5f;
+        float trX = x + 144f, trW = MathF.Max(48f, w - 202f), trCy = y + h * 0.5f;
         float trPxX = trX * scale, trPxW = trW * scale, trPxY = trCy * scale;
-        Render.RoundRect(b, popW, popH, trPxX + trPxW * 0.5f, trPxY, trPxW * 0.5f, 2.5f * scale, 2.5f * scale, 0, trPxX, trPxY, 0.24f, 0.26f, 0.36f, 0.90f);
+        Render.RoundRect(b, popW, popH, trPxX + trPxW * 0.5f, trPxY, trPxW * 0.5f, 2.2f * scale, 2.2f * scale, 0, trPxX, trPxY, 0.24f, 0.26f, 0.36f, 0.90f);
 
         float fillW = trPxW * visT;
         if (fillW > 1f)
-            Render.RoundRect(b, popW, popH, trPxX + fillW * 0.5f, trPxY, fillW * 0.5f, 2.6f * scale, 2.6f * scale, 0, trPxX, trPxY, 0.48f, 0.42f, 0.96f, 0.96f);
+            Render.RoundRect(b, popW, popH, trPxX + fillW * 0.5f, trPxY, fillW * 0.5f, 2.4f * scale, 2.4f * scale, 0, trPxX, trPxY, 0.46f, 0.40f, 0.95f, 0.96f);
 
         float kx = trPxX + fillW;
-        if (hot) Render.Glow(b, popW, popH, kx, trPxY, 9.5f * scale, 0.55f, 0.54f, 0.72f, 1.0f);
-        Render.Circle(b, popW, popH, kx, trPxY, (hot ? 5.6f : 4.7f) * scale, 0.98f, 0.98f, 1.0f);
-        AddText(x + w - 50f, y, 42f, h, valueLabel, hot ? GdiColor(255, 255, 255) : GdiColor(186, 208, 255), fontSmall, 2u | DT_VCENTER | DT_SINGLELINE);
+        if (hot) Render.Circle(b, popW, popH, kx, trPxY, 8.0f * scale, 0.48f, 0.44f, 0.96f, 0.35f);
+        Render.Circle(b, popW, popH, kx, trPxY, (hot ? 5.8f : 5.0f) * scale, 0.98f, 0.98f, 1.0f);
+        AddText(x + w - 52f, y, 42f, h, valueLabel, hot ? GdiColor(255, 255, 255) : GdiColor(186, 208, 255), fontSmall, 2u | DT_VCENTER | DT_SINGLELINE);
         popSliders.Add((id, trX, y, trW, h, t01, onSlide));
     }
 
@@ -9087,9 +9110,9 @@ static unsafe class Program
                                     for (int x = 0; x < popW; x++)
                                     {
                                         uint px = ((uint*)row)[x];
-                                        float cr = ((px >> 16) & 0xFF) * 0.44f * vFade + 8f;
-                                        float cg = ((px >> 8) & 0xFF) * 0.45f * vFade + 9f;
-                                        float cb = (px & 0xFF) * 0.50f * vFade + 14f;
+                                        float cr = ((px >> 16) & 0xFF) * 0.30f * vFade + 11f;
+                                        float cg = ((px >> 8) & 0xFF) * 0.31f * vFade + 12f;
+                                        float cb = (px & 0xFF) * 0.36f * vFade + 18f;
                                         uint ur = (uint)Math.Clamp(cr, 0f, 255f);
                                         uint ug = (uint)Math.Clamp(cg, 0f, 255f);
                                         uint ub = (uint)Math.Clamp(cb, 0f, 255f);
@@ -9366,26 +9389,30 @@ static unsafe class Program
         SceneKind activeApplied = world.MixMode ? world.WallpaperScene : (world.Scene == SceneKind.Auto ? world.EffectiveScene : world.Scene);
         PaintPopupBackdrop(b, hoveredCardScene ?? activeApplied, popAnimDt, world.Time);
 
+        // Subtle inner edge rim around popup for crisp glass finish
+        Render.RoundRect(b, popW, popH, PopLogicalW * 0.5f * scale, PopLogicalH * 0.5f * scale,
+                         PopLogicalW * 0.5f * scale, PopLogicalH * 0.5f * scale, 10f * scale, 0, 0, 0, 1f, 1f, 1f, 0.05f);
+
         float pad = 14f, innerW = PopLogicalW - pad * 2f;
 
-        // Top 5 Tabs bar: Scene | Effects | Vehicles | Buddies | Focus
-        Render.RoundRect(b, popW, popH, PopLogicalW * 0.5f * scale, 27f * scale, innerW * 0.5f * scale, 15f * scale, 10f * scale, 0, 0, 0, 0.08f, 0.09f, 0.14f, 0.78f);
-        string[] tabs = { "Scene", "Effects", "Vehicles", "Buddies", "Focus" };
-        float tabW = (innerW - 6f) / 5f;
-        for (int i = 0; i < 5; i++)
+        // Top 6 Tabs bar: Scene | Effects | Vehicles | Buddies | Focus | Power
+        Render.RoundRect(b, popW, popH, PopLogicalW * 0.5f * scale, 27f * scale, innerW * 0.5f * scale, 15.5f * scale, 10f * scale, 0, 0, 0, 0.07f, 0.08f, 0.13f, 0.82f);
+        string[] tabs = { "Scene", "Effects", "Vehicles", "Buddies", "Focus", "Power" };
+        float tabW = (innerW - 8f) / 6f;
+        for (int i = 0; i < 6; i++)
         {
-            float tx = pad + 3f + i * tabW, ty = 14f, th = 26f;
+            float tx = pad + 4f + i * tabW, ty = 14f, th = 26f;
             string tid = $"tab_{i}";
             bool act = i == activeTab, hov = hoverId == tid;
             if (act || hov)
             {
                 float tcx = (tx + tabW * 0.5f) * scale, tcy = (ty + th * 0.5f) * scale;
-                float r = act ? 0.46f : 0.22f, g = act ? 0.38f : 0.23f, bl = act ? 0.96f : 0.32f;
+                float r = act ? 0.42f : 0.20f, g = act ? 0.36f : 0.22f, bl = act ? 0.90f : 0.32f;
                 Render.RoundRect(b, popW, popH, tcx, tcy, tabW * 0.5f * scale, th * 0.5f * scale, 8 * scale, 0, tcx, tcy, r, g, bl, act ? 0.94f : 0.78f);
             }
             int cap = i;
             popHits.Add((tx, ty, tabW, th, tid, () => activeTab = cap));
-            AddText(tx, ty, tabW, th, tabs[i], act ? GdiColor(255, 255, 255) : GdiColor(184, 188, 208), fontSemi);
+            AddText(tx, ty, tabW, th, tabs[i], act ? GdiColor(255, 255, 255) : GdiColor(186, 192, 214), fontSemi);
         }
 
         if (activeTab == 0) // Scene
@@ -9802,16 +9829,18 @@ static unsafe class Program
                     !world.BuddiesOn ? "Companions are off" : (world.BuddiesAuto ? world.BuddyAutoSummary : $"Manual ({world.BuddyCount}): Drag buddies & Toy Ball!"),
                     GdiColor(170, 176, 200), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         }
-        else // Focus
+        else if (activeTab == 4) // Focus (spacious Atmosphere, Intensity, Dimmer & Timer)
         {
-            AddText(pad, 50f, innerW, 14f, "WEATHER INTENSITY", GdiColor(184, 188, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            // Panel 1: Weather Intensity
+            DrawPanel(b, pad, 54f, innerW, 114f, 12f);
+            AddText(pad + 12f, 62f, innerW - 24f, 16f, "WEATHER INTENSITY", GdiColor(174, 182, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             int amtIdx = Cfg.TargetFlakes < 340 ? 0 : (Cfg.TargetFlakes >= 660 ? 2 : 1);
-            DrawSegmented(b, pad, 68f, innerW, 28f, "amt", new[] { "Light", "Medium", "Heavy" }, amtIdx, idx =>
+            DrawSegmented(b, pad + 10f, 84f, innerW - 20f, 32f, "amt", new[] { "Light", "Medium", "Heavy" }, amtIdx, idx =>
             {
                 Cfg.TargetFlakes = idx == 0 ? 220 : (idx == 2 ? 850 : 460);
                 SaveSettingRaw("amount", Cfg.TargetFlakes.ToString());
             });
-            DrawSlider(b, pad, 102f, innerW, 26f, "sl_amt", "Density Slider", $"{Cfg.TargetFlakes}",
+            DrawSlider(b, pad + 10f, 124f, innerW - 20f, 32f, "sl_amt", "Particle Density", $"{Cfg.TargetFlakes}",
                        (Cfg.TargetFlakes - 120f) / 1080f, t01 =>
             {
                 int v = (int)MathF.Round(120f + t01 * 1080f);
@@ -9819,101 +9848,149 @@ static unsafe class Program
                 settings["amount"] = Cfg.TargetFlakes.ToString();
             });
 
-            DrawToggleRow(b, pad, 136f, innerW, 32f, "dim_on", "Screen Dimmer", world.DimmerOn, null, () =>
+            // Panel 2: Screen Dimmer
+            DrawPanel(b, pad, 180f, innerW, 102f, 12f);
+            DrawToggleRow(b, pad + 10f, 190f, innerW - 20f, 36f, "dim_on", "Screen Dimmer", world.DimmerOn, null, () =>
             {
                 world.DimmerOn = !world.DimmerOn;
                 SaveSetting("dimmer", world.DimmerOn);
             });
-
             int dimIdx = world.DimmerStrength <= 0.25f ? 0 : (world.DimmerStrength >= 0.45f ? 2 : 1);
-            DrawSegmented(b, pad, 174f, innerW, 28f, "diml", new[] { "Soft 20%", "Medium 35%", "Deep 55%" }, dimIdx, idx =>
+            DrawSegmented(b, pad + 10f, 234f, innerW - 20f, 34f, "diml", new[] { "Soft 20%", "Medium 35%", "Deep 55%" }, dimIdx, idx =>
             {
                 world.DimmerStrength = idx == 0 ? 0.20f : (idx == 2 ? 0.55f : 0.35f);
                 if (!world.DimmerOn) { world.DimmerOn = true; SaveSetting("dimmer", true); }
                 SaveSettingRaw("dimLevel", idx.ToString());
             });
 
-            AddText(pad, 212f, innerW, 14f, "AUDIO, AUTOMATION & DISPLAY", GdiColor(184, 188, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            float mw2 = (innerW - 8f) / 2f;
-            DrawMiniToggle(b, pad, 230f, mw2, 33f, "lw_on", "Live Weather", liveWeatherOn, () =>
+            // Panel 3: Atmosphere, Audio & Display
+            DrawPanel(b, pad, 294f, innerW, 158f, 12f);
+            AddText(pad + 12f, 304f, innerW - 24f, 16f, "AUDIO & DISPLAY", GdiColor(174, 182, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            float pmw2 = (innerW - 28f) / 2f;
+            DrawMiniToggle(b, pad + 10f, 326f, pmw2, 34f, "lw_on", "Live Weather", liveWeatherOn, () =>
             {
                 liveWeatherOn = !liveWeatherOn;
                 SaveSetting("liveWeather", liveWeatherOn);
                 if (liveWeatherOn) TriggerLiveWeatherFetch();
                 else lock (lwLock) liveWeatherLabel = "Live Weather: Off";
             });
-            DrawMiniToggle(b, pad + mw2 + 8f, 230f, mw2, 33f, "snd_on", "Weather Sound", soundOn, () =>
+            DrawMiniToggle(b, pad + 18f + pmw2, 326f, pmw2, 34f, "snd_on", "Weather Sound", soundOn, () =>
             {
                 soundOn = !soundOn;
                 SaveSetting("cozySound", soundOn);
                 CozySound.Sync(soundOn && !paused && !fsPaused && !EffectivePowerSaving, world.ActiveSoundMask, world.WallpaperScene, world.IntensityTier, world.CurrentWind);
             });
-            DrawMiniToggle(b, pad, 269f, mw2, 33f, "fs_on", "FS Auto-Pause", autoPauseFsOn, () =>
-            {
-                autoPauseFsOn = !autoPauseFsOn;
-                SaveSetting("autoPauseFs", autoPauseFsOn);
-                if (!autoPauseFsOn) { fsClipActive = false; if (fsPaused) { fsPaused = false; ShowWindow(overlay, paused ? SW_HIDE : SW_SHOWNOACTIVATE); } }
-            });
-            DrawMiniToggle(b, pad + mw2 + 8f, 269f, mw2, 33f, "hk_on", "Ctrl+Shift+W", hotkeyOn, () =>
-            {
-                hotkeyOn = !hotkeyOn;
-                SaveSetting("hotkeyOn", hotkeyOn);
-                SyncHotkey();
-            });
-            DrawMiniToggle(b, pad, 308f, mw2, 33f, "wp_on", "4K Wallpapers", sceneWallpaperOn, () =>
+            DrawMiniToggle(b, pad + 10f, 366f, pmw2, 34f, "wp_on", "4K Wallpapers", sceneWallpaperOn, () =>
             {
                 sceneWallpaperOn = !sceneWallpaperOn;
                 SaveSetting("sceneWallpaper", sceneWallpaperOn);
                 SyncSceneWallpaper(force: true);
             });
-            DrawMiniToggle(b, pad + mw2 + 8f, 308f, mw2, 33f, "mm_on", "Multi-Monitor", multiMonitorOn, () =>
+            DrawMiniToggle(b, pad + 18f + pmw2, 366f, pmw2, 34f, "mm_on", "Multi-Monitor", multiMonitorOn, () =>
             {
                 multiMonitorOn = !multiMonitorOn;
                 SaveSetting("multiMon", multiMonitorOn);
                 ApplyOverlayBounds(resizeWorld: true);
             });
-
-            int mins = Math.Max(0, (int)MathF.Ceiling(focusRemainingSec)) / 60;
-            int secs = Math.Max(0, (int)MathF.Ceiling(focusRemainingSec)) % 60;
-            string timerTxt = focusTimerRunning ? $"Stop Timer ({mins:D2}:{secs:D2})" : "Focus 25:00 Timer";
-            DrawCard(b, pad, 347f, mw2, 33f, 9, focusTimerRunning, "f_tmr");
-            AddText(pad, 347f, mw2, 33f, timerTxt, focusTimerRunning ? GdiColor(255, 255, 255) : GdiColor(232, 234, 246), fontSmall);
-            popHits.Add((pad, 347f, mw2, 33f, "f_tmr", () =>
+            DrawMiniToggle(b, pad + 10f, 406f, pmw2, 34f, "fs_on", "FS Auto-Pause", autoPauseFsOn, () =>
             {
-                if (focusTimerRunning) focusTimerRunning = false;
-                else { focusRemainingSec = 25 * 60f; focusTimerRunning = true; }
-            }));
-
-            DrawMiniToggle(b, pad + mw2 + 8f, 347f, mw2, 33f, "hz_tog", "144 Hz Smooth", highRefresh144, () =>
+                autoPauseFsOn = !autoPauseFsOn;
+                SaveSetting("autoPauseFs", autoPauseFsOn);
+                if (!autoPauseFsOn) { fsClipActive = false; if (fsPaused) { fsPaused = false; ShowWindow(overlay, paused ? SW_HIDE : SW_SHOWNOACTIVATE); } }
+            });
+            DrawMiniToggle(b, pad + 18f + pmw2, 406f, pmw2, 34f, "hz_tog", "144 Hz Smooth", highRefresh144, () =>
             {
                 highRefresh144 = !highRefresh144;
                 SaveSetting("hz144", highRefresh144);
                 UpdateTimerResolution();
             });
 
-            string battBadge = !hasSystemBattery
-                ? (EffectivePowerSaving ? "AC • SAVER ON" : "AC Power")
-                : (EffectivePowerSaving
-                    ? $"Batt {batteryPercent}% • SAVING"
-                    : $"Batt {batteryPercent}% {(onBattery ? "(Bat)" : "(AC)")}");
-            AddText(pad, 386f, innerW * 0.56f, 14f, "POWER SAVER & BATTERY", GdiColor(184, 188, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            AddText(pad + innerW * 0.52f, 386f, innerW * 0.48f, 14f, battBadge,
-                    EffectivePowerSaving ? GdiColor(138, 238, 178) : GdiColor(168, 176, 204), fontSmall, 2 /* DT_RIGHT */ | DT_VCENTER | DT_SINGLELINE);
+            // Bottom Quick Focus Bar
+            float mw2 = (innerW - 8f) / 2f;
+            int mins = Math.Max(0, (int)MathF.Ceiling(focusRemainingSec)) / 60;
+            int secs = Math.Max(0, (int)MathF.Ceiling(focusRemainingSec)) % 60;
+            string timerTxt = focusTimerRunning ? $"Stop Timer ({mins:D2}:{secs:D2})" : "Focus 25:00 Timer";
+            DrawCard(b, pad, 464f, mw2, 36f, 10, focusTimerRunning, "f_tmr");
+            AddText(pad, 464f, mw2, 36f, timerTxt, focusTimerRunning ? GdiColor(255, 255, 255) : GdiColor(230, 234, 246), fontSemi);
+            popHits.Add((pad, 464f, mw2, 36f, "f_tmr", () =>
+            {
+                if (focusTimerRunning) focusTimerRunning = false;
+                else { focusRemainingSec = 25 * 60f; focusTimerRunning = true; }
+            }));
 
-            DrawMiniToggle(b, pad, 403f, mw2, 32f, "ps_man", "Power Saver", powerSaverManual, () =>
+            DrawMiniToggle(b, pad + mw2 + 8f, 464f, mw2, 36f, "hk_on", "Hotkey Ctrl+Shift+W", hotkeyOn, () =>
+            {
+                hotkeyOn = !hotkeyOn;
+                SaveSetting("hotkeyOn", hotkeyOn);
+                SyncHotkey();
+            });
+
+            DrawToggleRow(b, pad, 508f, innerW, 38f, "pause", "Pause All Desktop Effects", paused, null, ToggleUserPause);
+        }
+        else // Power & System
+        {
+            // Panel 1: Hero Battery Status Card with Custom Vector Battery Gauge
+            DrawPanel(b, pad, 54f, innerW, 84f, 12f);
+            float bx0 = pad + 18f, by0 = 83f, bwBat = 42f, bhBat = 24f;
+            float bcx = (bx0 + bwBat * 0.5f) * scale, bcy = (by0 + bhBat * 0.5f) * scale;
+            Render.RoundRect(b, popW, popH, bcx, bcy, bwBat * 0.5f * scale, bhBat * 0.5f * scale, 5f * scale, 0, bcx, bcy, 0.56f, 0.62f, 0.76f, 0.85f);
+            Render.RoundRect(b, popW, popH, bcx, bcy, (bwBat * 0.5f - 1.5f) * scale, (bhBat * 0.5f - 1.5f) * scale, 3.6f * scale, 0, bcx, bcy, 0.08f, 0.09f, 0.14f, 0.96f);
+            Render.RoundRect(b, popW, popH, (bx0 + bwBat + 2.5f) * scale, bcy, 2.0f * scale, 5.5f * scale, 1.5f * scale, 0, 0, 0, 0.56f, 0.62f, 0.76f, 0.85f);
+
+            float fillFrac = hasSystemBattery ? Math.Clamp(batteryPercent / 100f, 0.06f, 1f) : 1f;
+            float maxInnerW = (bwBat - 6f) * fillFrac;
+            (float br, float bg, float bbl) = !hasSystemBattery || !onBattery
+                ? (0.24f, 0.86f, 0.56f)
+                : (batteryPercent <= 15 ? (0.96f, 0.32f, 0.36f) : (batteryPercent <= powerSaverThreshold ? (0.98f, 0.72f, 0.22f) : (0.28f, 0.84f, 0.62f)));
+            if (maxInnerW > 1f)
+            {
+                float fcx = (bx0 + 3f + maxInnerW * 0.5f) * scale;
+                Render.RoundRect(b, popW, popH, fcx, bcy, maxInnerW * 0.5f * scale, (bhBat * 0.5f - 3f) * scale, 2.5f * scale, 0, fcx, bcy, br, bg, bbl, 0.95f);
+            }
+            if (!hasSystemBattery || !onBattery)
+            {
+                // Tiny lightning bolt inside charging/AC battery
+                float lx = bcx, ly = bcy;
+                Render.Line(b, popW, popH, lx + 2f * scale, ly - 5f * scale, lx - 2.5f * scale, ly + 0.5f * scale, 1.5f * scale, 1f, 1f, 1f, 0.96f);
+                Render.Line(b, popW, popH, lx - 2.5f * scale, ly + 0.5f * scale, lx + 2.5f * scale, ly + 0.5f * scale, 1.4f * scale, 1f, 1f, 1f, 0.96f);
+                Render.Line(b, popW, popH, lx + 2.5f * scale, ly + 0.5f * scale, lx - 1.5f * scale, ly + 5.2f * scale, 1.5f * scale, 1f, 1f, 1f, 0.96f);
+            }
+
+            string heroTitle = hasSystemBattery
+                ? $"Battery {batteryPercent}%  •  {(onBattery ? "On Battery" : "Plugged In")}"
+                : "AC Power  •  Desktop Mode";
+            string heroSub = EffectivePowerSaving
+                ? "Power Saver active (24 FPS • 28% particles • Glow & audio off)"
+                : "Normal mode (Full particle density & smooth effects)";
+            AddText(pad + 74f, 68f, innerW - 166f, 24f, heroTitle, GdiColor(248, 250, 255), fontSemi, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            AddText(pad + 74f, 94f, innerW - 90f, 22f, heroSub,
+                    EffectivePowerSaving ? GdiColor(148, 236, 186) : GdiColor(174, 182, 208), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+            // Status Pill Badge top-right of hero card
+            float pillX = pad + innerW - 84f, pillY = 67f, pillW = 70f, pillH = 22f;
+            float pcx = (pillX + pillW * 0.5f) * scale, pcy = (pillY + pillH * 0.5f) * scale;
+            Render.RoundRect(b, popW, popH, pcx, pcy, pillW * 0.5f * scale, pillH * 0.5f * scale, 11f * scale, 0, pcx, pcy,
+                             EffectivePowerSaving ? 0.16f : 0.18f, EffectivePowerSaving ? 0.54f : 0.20f, EffectivePowerSaving ? 0.36f : 0.28f, 0.92f);
+            AddText(pillX, pillY, pillW, pillH, EffectivePowerSaving ? "SAVING" : "NORMAL",
+                    EffectivePowerSaving ? GdiColor(180, 255, 212) : GdiColor(198, 204, 224), fontSmall);
+
+            // Panel 2: Power Saving Rules & Threshold Slider
+            DrawPanel(b, pad, 150f, innerW, 202f, 12f);
+            AddText(pad + 12f, 160f, innerW - 24f, 16f, "POWER SAVING CONTROLS", GdiColor(174, 182, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+            DrawToggleRow(b, pad + 10f, 182f, innerW - 20f, 38f, "ps_man", "Power Saver Mode (Manual)", powerSaverManual, null, () =>
             {
                 powerSaverManual = !powerSaverManual;
                 SaveSetting("powerSaver", powerSaverManual);
                 CheckPowerStatus(clock.Elapsed.TotalSeconds, force: true);
             });
-            DrawMiniToggle(b, pad + mw2 + 8f, 403f, mw2, 32f, "ps_auto", $"Auto <= {powerSaverThreshold}%", autoPowerSaverOn, () =>
+            DrawToggleRow(b, pad + 10f, 226f, innerW - 20f, 38f, "ps_auto", $"Auto-Enable on Battery (<= {powerSaverThreshold}%)", autoPowerSaverOn, null, () =>
             {
                 autoPowerSaverOn = !autoPowerSaverOn;
                 SaveSetting("autoPowerSaver", autoPowerSaverOn);
                 CheckPowerStatus(clock.Elapsed.TotalSeconds, force: true);
             });
-
-            DrawSlider(b, pad, 440f, innerW, 26f, "sl_bat", "Auto Battery Trigger", $"{powerSaverThreshold}%",
+            DrawSlider(b, pad + 10f, 270f, innerW - 20f, 32f, "sl_bat", "Battery Trigger", $"{powerSaverThreshold}%",
                        (powerSaverThreshold - 10f) / 70f, t01 =>
             {
                 powerSaverThreshold = Math.Clamp((int)MathF.Round(10f + t01 * 70f), 10, 80);
@@ -9921,40 +9998,57 @@ static unsafe class Program
                 CheckPowerStatus(clock.Elapsed.TotalSeconds, force: true);
             });
 
-            DrawToggleRow(b, pad, 473f, innerW, 31f, "pause", "Pause All Effects", paused, null, ToggleUserPause);
+            string[] chips = { "24 FPS Cap", "28% Particles", "Glow & Audio Off", "Slow Window Poll" };
+            float chipGap = 6f, chipW = (innerW - 20f - chipGap * 3f) / 4f;
+            for (int ci = 0; ci < chips.Length; ci++)
+            {
+                float chX = pad + 10f + ci * (chipW + chipGap), chY = 312f, chH = 26f;
+                float ccx = (chX + chipW * 0.5f) * scale, ccy = (chY + chH * 0.5f) * scale;
+                Render.RoundRect(b, popW, popH, ccx, ccy, chipW * 0.5f * scale, chH * 0.5f * scale, 7f * scale, 0, ccx, ccy,
+                                 EffectivePowerSaving ? 0.14f : 0.10f, EffectivePowerSaving ? 0.24f : 0.11f, EffectivePowerSaving ? 0.20f : 0.16f, 0.85f);
+                AddText(chX, chY, chipW, chH, chips[ci],
+                        EffectivePowerSaving ? GdiColor(164, 244, 198) : GdiColor(156, 164, 188), fontSmall);
+            }
 
+            // Panel 3: App & Presets
+            DrawPanel(b, pad, 364f, innerW, 152f, 12f);
+            AddText(pad + 12f, 374f, innerW - 24f, 16f, "SETTINGS & APP", GdiColor(174, 182, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+            float pmw2 = (innerW - 28f) / 2f;
             bool recentlySaved = clock.Elapsed.TotalSeconds < statusNoticeUntil;
-            DrawCard(b, pad, 511f, mw2, 34f, 9, recentlySaved, "f_save");
-            AddText(pad, 511f, mw2, 34f, "Save Permanent", recentlySaved ? GdiColor(255, 255, 255) : GdiColor(156, 232, 186), fontSemi);
-            popHits.Add((pad, 511f, mw2, 34f, "f_save", () => SaveAllCurrentSettings()));
+            DrawCard(b, pad + 10f, 396f, pmw2, 38f, 10, recentlySaved, "f_save");
+            AddText(pad + 10f, 396f, pmw2, 38f, "Save Permanent", recentlySaved ? GdiColor(255, 255, 255) : GdiColor(156, 232, 186), fontSemi);
+            popHits.Add((pad + 10f, 396f, pmw2, 38f, "f_save", () => SaveAllCurrentSettings()));
 
-            DrawCard(b, pad + mw2 + 8f, 511f, mw2, 34f, 9, false, "f_def");
-            AddText(pad + mw2 + 8f, 511f, mw2, 34f, "Best Default", GdiColor(170, 206, 255), fontSemi);
-            popHits.Add((pad + mw2 + 8f, 511f, mw2, 34f, "f_def", () => ApplyBestDefaults()));
+            DrawCard(b, pad + 18f + pmw2, 396f, pmw2, 38f, 10, false, "f_def");
+            AddText(pad + 18f + pmw2, 396f, pmw2, 38f, "Best Default", GdiColor(170, 206, 255), fontSemi);
+            popHits.Add((pad + 18f + pmw2, 396f, pmw2, 38f, "f_def", () => ApplyBestDefaults()));
 
-            float bw3 = (innerW - 12f) / 3f;
-            DrawCard(b, pad, 552f, bw3, 33f, 10, false, "f_clr");
-            AddText(pad, 552f, bw3, 33f, "Clear Snow", GdiColor(235, 237, 245), fontSmall);
-            popHits.Add((pad, 552f, bw3, 33f, "f_clr", () => { EndDrag(); world.ClearAll(); }));
+            float pbw3 = (innerW - 32f) / 3f;
+            DrawCard(b, pad + 10f, 442f, pbw3, 36f, 10, false, "f_clr");
+            AddText(pad + 10f, 442f, pbw3, 36f, "Clear Snow", GdiColor(235, 237, 245), fontSmall);
+            popHits.Add((pad + 10f, 442f, pbw3, 36f, "f_clr", () => { EndDrag(); world.ClearAll(); }));
 
-            DrawCard(b, pad + bw3 + 6f, 552f, bw3, 33f, 10, false, "f_hlp");
-            AddText(pad + bw3 + 6f, 552f, bw3, 33f, "How to Play", GdiColor(235, 237, 245), fontSmall);
-            popHits.Add((pad + bw3 + 6f, 552f, bw3, 33f, "f_hlp", () => { HidePopup(); ShowGuide(); }));
+            DrawCard(b, pad + 16f + pbw3, 442f, pbw3, 36f, 10, false, "f_hlp");
+            AddText(pad + 16f + pbw3, 442f, pbw3, 36f, "How to Play", GdiColor(235, 237, 245), fontSmall);
+            popHits.Add((pad + 16f + pbw3, 442f, pbw3, 36f, "f_hlp", () => { HidePopup(); ShowGuide(); }));
 
-            DrawCard(b, pad + (bw3 + 6f) * 2f, 552f, bw3, 33f, 10, false, "f_quit");
-            AddText(pad + (bw3 + 6f) * 2f, 552f, bw3, 33f, "Quit", GdiColor(255, 130, 140), fontSemi);
-            popHits.Add((pad + (bw3 + 6f) * 2f, 552f, bw3, 33f, "f_quit", () => { HidePopup(); Quit(); }));
+            DrawCard(b, pad + 22f + pbw3 * 2f, 442f, pbw3, 36f, 10, false, "f_quit");
+            AddText(pad + 22f + pbw3 * 2f, 442f, pbw3, 36f, "Quit App", GdiColor(255, 134, 146), fontSemi);
+            popHits.Add((pad + 22f + pbw3 * 2f, 442f, pbw3, 36f, "f_quit", () => { HidePopup(); Quit(); }));
+
+            AddText(pad + 10f, 486f, innerW - 20f, 22f,
+                    "Auto saver wakes smoothly on charger  •  Default trigger: 30%",
+                    GdiColor(154, 162, 188), fontSmall, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
             string lwCopy;
             lock (lwLock) lwCopy = liveWeatherLabel;
             string footTxt = clock.Elapsed.TotalSeconds < statusNoticeUntil && !string.IsNullOrEmpty(statusNotice)
                 ? statusNotice
-                : (EffectivePowerSaving
-                    ? "Power Saver active: 24 FPS, low particles, glow & audio paused"
-                    : (liveWeatherOn ? lwCopy : (hotkeyOn ? "Hotkey: Ctrl+Shift+W  •  Click desktop for bursts" : "Click desktop for bursts  •  Drag buds & ball!")));
-            AddText(pad, 592f, innerW, 24f, footTxt,
-                    clock.Elapsed.TotalSeconds < statusNoticeUntil || EffectivePowerSaving ? GdiColor(156, 236, 188) : GdiColor(170, 176, 200),
-                    fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                : (liveWeatherOn ? lwCopy : "Tray menu saves settings to AppData automatically");
+            AddText(pad, 526f, innerW, 24f, footTxt,
+                    clock.Elapsed.TotalSeconds < statusNoticeUntil ? GdiColor(156, 236, 188) : GdiColor(168, 174, 198),
+                    fontSmall, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         }
 
         GdiFlush();
