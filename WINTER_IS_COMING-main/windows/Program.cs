@@ -164,7 +164,7 @@ sealed class Pile
 
     public void ApplyLayerScale(float layerScale)
     {
-        float sc = Math.Clamp(layerScale, 0.30f, 3.50f);
+        float sc = Math.Clamp(layerScale, 0.30f, 5.00f);
         MaxH = BaseMaxH * sc;
         WaterMaxH = MathF.Min(BaseMaxH * 0.44f, 7.2f) * sc;
         float leafMaxH = MathF.Min(BaseMaxH * 0.65f, 11.5f) * sc;
@@ -671,6 +671,8 @@ sealed class SnowWorld
     public bool BuddyHatsOn = false;
     public bool SlingshotOn = true;
     public bool FestivePropsOn = true;
+    public bool FullScreenSnowOn = true;
+    public bool LayerBrushOn = false;
     public float SlingX = 172f;
     public bool SlingDragging;
     public float SlingPullX, SlingPullY, SlingBandVib, SlingBandTime, SlingTilt, SlingReload = 1f;
@@ -840,9 +842,40 @@ sealed class SnowWorld
 
     public void SetCustomLayerScale(float scaleVal)
     {
-        CustomLayerScale = Math.Clamp(scaleVal, 0.30f, 3.20f);
+        CustomLayerScale = Math.Clamp(scaleVal, 0.30f, 5.00f);
         LayerLevel = CustomLayerScale < 0.78f ? 0 : (CustomLayerScale < 1.38f ? 1 : (CustomLayerScale < 2.18f ? 2 : 3));
         ApplyCurrentLayerScale();
+    }
+
+    public void RemoveSnowLayer(float fraction = 0.25f)
+    {
+        float step = MathF.Max(2.5f, CustomLayerScale * 5.0f);
+        void ShavePile(Pile p, long sid)
+        {
+            if (p == null) return;
+            bool changed = false;
+            int spawn = 0;
+            for (int c = 0; c < p.Count; c++)
+            {
+                if (p.H[c] > 0.05f)
+                {
+                    float take = MathF.Min(p.H[c], MathF.Max(step, p.H[c] * fraction));
+                    p.H[c] -= take;
+                    changed = true;
+                    if (spawn < 12 && (c % 8 == 0) && Flakes.Count < ParticleCap)
+                    {
+                        float py = p.HangDown ? p.VisualAnchorY + p.H[c] : p.TopY - p.H[c];
+                        SpawnClump(p.ColX(c), py, Rnd.F(-40f, 40f), -Rnd.F(30f, 95f), sid, 0.45f, cascade: p.HangDown);
+                        spawn++;
+                    }
+                }
+                if (p.A[c] > 0.05f) { p.A[c] = MathF.Max(0f, p.A[c] - p.A[c] * fraction); p.AmbDirty = true; }
+                if (p.L[c] > 0.05f) { p.L[c] = MathF.Max(0f, p.L[c] - p.L[c] * fraction); p.LeafDirty = true; }
+            }
+            if (changed) p.Dirty = true;
+        }
+        foreach (var kv in Piles) ShavePile(kv.Value, kv.Key);
+        for (int gi = 0; gi < Grounds.Count; gi++) ShavePile(Grounds[gi], GroundId);
     }
 
     void ApplyCurrentLayerScale()
@@ -1644,7 +1677,8 @@ sealed class SnowWorld
 
         float invDt = 1f / MathF.Max(dt, 0.003f);
         float vmx = mdx * invDt, vmy = mdy * invDt;
-        bool canBrushSnow = !SnowballsOn || (activeBall == null && (MathF.Abs(vmy) > 280f || MathF.Abs(vmx) > 420f));
+        bool autoLayerSwipe = activeBall == null && (MathF.Abs(vmy) > 75f || MathF.Abs(vmx) > 160f);
+        bool canBrushSnow = LayerBrushOn || !SnowballsOn || autoLayerSwipe;
         float vx = Math.Clamp(vmx * 0.25f, -320, 320);
         float vy = p.HangDown ? MathF.Max(20f, vmy * 0.15f + 24f) : Math.Clamp(vmy * 0.15f - 30f, -220, 90);
         float clumpIgnore = surfaceId == GroundId ? 2.5f : 0.45f;
@@ -1690,9 +1724,11 @@ sealed class SnowWorld
                     snowSpawned++;
                 }
             }
-            if (canBrushSnow && p.H[c] > 0.2f)
+            bool upperLayer = !p.HangDown && p.H[c] > 6f && my < p.TopY - MathF.Min(8f, p.H[c] * 0.42f);
+            if ((canBrushSnow || upperLayer) && p.H[c] > 0.2f)
             {
-                float take = MathF.Min(p.H[c], 2.5f);
+                float layerStep = LayerBrushOn ? MathF.Max(1.2f, p.MaxH * 0.16f) : 2.5f;
+                float take = MathF.Min(p.H[c], layerStep);
                 p.H[c] -= take;
                 p.Dirty = true;
                 if (snowSpawned < sp.sMax && take > 0.3f && Rnd.F(0, 1) < sp.sProb && Flakes.Count < ParticleCap)
@@ -2189,7 +2225,7 @@ sealed class SnowWorld
         }
         if (EffectiveTrailMode > 0 && MixCount > 0 && !float.IsNaN(lastTrailX))
         {
-            if (!IsPointInWindow(mx, my))
+            if (FullScreenSnowOn || !IsPointInWindow(mx, my))
             {
                 float ddx = mx - lastTrailX, ddy = my - lastTrailY;
                 float dist = MathF.Sqrt(ddx * ddx + ddy * ddy);
@@ -2250,7 +2286,8 @@ sealed class SnowWorld
         else if (SlingDragging) StepSlingshotDrag(dt, mx, my);
         else if (!CraneDragging)
         {
-            if (SnowballsOn) UpdateRolling(mx, my);
+            if (SnowballsOn && !LayerBrushOn) UpdateRolling(mx, my);
+            else activeBall = null;
             if (MouseSweepOn) SweepWithMouse(mx, my, dt);
         }
         prevSweepX = mx; prevSweepY = my;
@@ -2684,7 +2721,7 @@ sealed class SnowWorld
     bool HitHangingBells(float mx, float my, float pad = 0f)
     {
         var (bx, by) = BellAnchorPos();
-        if (IsPointInWindow(bx, by + 22f, 6f)) return false;
+        if (!FullScreenSnowOn && IsPointInWindow(bx, by + 22f, 6f)) return false;
         float dx = mx - (bx + MathF.Sin(BellAngle) * 18f), dy = my - (by + 20f);
         float r = 28f + pad;
         return dx * dx + dy * dy <= r * r;
@@ -6355,7 +6392,7 @@ unsafe static class Render
             bool isFg = f.Clump || f.Layer == 2;
             if (isFg != foreground) continue;
             float pad = f.Kind is SceneKind.Stars or SceneKind.Fireflies ? f.Size * 3f : f.Size * 1.5f;
-            if (!w.IsPointInWindow(f.X, f.Y, pad)) DrawParticle(buf, bw, bh, f, w.Time, s, w.PowerSaving);
+            if (w.FullScreenSnowOn || !w.IsPointInWindow(f.X, f.Y, pad)) DrawParticle(buf, bw, bh, f, w.Time, s, w.PowerSaving);
         }
     }
 
@@ -6440,10 +6477,18 @@ unsafe static class Render
             }
         }
 
-        DrawParticles(buf, bw, bh, w, s, foreground: false);
-        DrawParticles(buf, bw, bh, w, s, foreground: true);
+        if (!w.FullScreenSnowOn)
+        {
+            DrawParticles(buf, bw, bh, w, s, foreground: false);
+            DrawParticles(buf, bw, bh, w, s, foreground: true);
+        }
         if (w.EffectiveBuddiesOn) DrawBuddies(buf, bw, bh, w, s, flying: true);
         MaskOpenWindows(buf, bw, bh, w, s);
+        if (w.FullScreenSnowOn)
+        {
+            DrawParticles(buf, bw, bh, w, s, foreground: false);
+            DrawParticles(buf, bw, bh, w, s, foreground: true);
+        }
         DrawWindowBorders(buf, bw, bh, w, s);
         bool warmSun = w.HasWeather(SceneKind.Sun);
         foreach (var p in w.Piles.Values) Pile(buf, bw, bh, p, w.Time, s, w.StormFlash, warmSun);
@@ -6729,7 +6774,7 @@ unsafe static class Render
             && w.SleighX > -95f && w.SleighX < w.W + 120f)
         {
             float sx = w.SleighX * s, sy = (92f + 12f * MathF.Sin(w.Time * 2.1f)) * s;
-            if (!w.IsPointInWindow(sx / s, sy / s, 36f))
+            if (w.FullScreenSnowOn || !w.IsPointInWindow(sx / s, sy / s, 36f))
             {
                 if (!w.PowerSaving) Glow(buf, bw, bh, sx + 10f * s, sy, 42f * s, 0.22f, 1.0f, 0.84f, 0.42f);
                 // Gold sled runners & red sleigh body
@@ -6993,7 +7038,7 @@ unsafe static class Render
     static void DrawHangingBells(uint* buf, int bw, int bh, SnowWorld w, float s)
     {
         var (bxLog, byLog) = w.BellAnchorPos();
-        if (w.IsPointInWindow(bxLog, byLog + 22f, 6f)) return;
+        if (!w.FullScreenSnowOn && w.IsPointInWindow(bxLog, byLog + 22f, 6f)) return;
         float bx = bxLog * s, by = byLog * s;
         float ang = w.BellAngle;
 
@@ -7019,7 +7064,7 @@ unsafe static class Render
         for (int i = 0; i < w.Gifts.Count; i++)
         {
             var g = w.Gifts[i];
-            if (w.IsPointInWindow(g.X, g.Y, 6f)) continue;
+            if (!w.FullScreenSnowOn && w.IsPointInWindow(g.X, g.Y, 6f)) continue;
             float gx = g.X * s, gy = g.Y * s;
             float sway = g.Landed ? 0f : MathF.Sin(g.SwayPhase) * 0.24f;
             if (!g.Landed)
@@ -8633,6 +8678,8 @@ static unsafe class Program
             BuddyPlayOn = SettingDefaultTrue("buddyPlay"),
             SlingshotOn = SettingDefaultTrue("slingshot"),
             FestivePropsOn = SettingDefaultTrue("festiveProps"),
+            FullScreenSnowOn = SettingDefaultTrue("fullScreenSnow"),
+            LayerBrushOn = Setting("layerBrush"),
             SnowballsOn = SettingDefaultTrue("snowballs"),
             WindowShakeOn = SettingDefaultTrue("winShake"),
             MouseTrailMode = Math.Clamp(savedTrail, 0, 3),
@@ -9463,6 +9510,8 @@ static unsafe class Program
         settings["buddyPlay"] = world.BuddyPlayOn ? "1" : "0";
         settings["slingshot"] = world.SlingshotOn ? "1" : "0";
         settings["festiveProps"] = world.FestivePropsOn ? "1" : "0";
+        settings["fullScreenSnow"] = world.FullScreenSnowOn ? "1" : "0";
+        settings["layerBrush"] = world.LayerBrushOn ? "1" : "0";
         for (int wi = 0; wi < wpVariants.Length; wi++) settings[$"wpVar_{wi}"] = wpVariants[wi].ToString();
         settings["amount"] = Cfg.TargetFlakes.ToString();
         settings["dimmer"] = world.DimmerOn ? "1" : "0";
@@ -9518,6 +9567,8 @@ static unsafe class Program
         world.BuddyPlayOn = true;
         world.SetSlingshotEnabled(true);
         world.FestivePropsOn = true;
+        world.FullScreenSnowOn = true;
+        world.LayerBrushOn = false;
         Array.Clear(wpVariants);
         Cfg.TargetFlakes = 460;
         world.DimmerOn = false;
@@ -10507,96 +10558,112 @@ static unsafe class Program
         }
         else if (activeTab == 1) // Effects
         {
-            AddText(pad, 48f, innerW, 14f, "INTERACTIVE PHYSICS", GdiColor(184, 188, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            AddText(pad, 46f, innerW, 14f, "INTERACTIVE PHYSICS", GdiColor(184, 188, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             float mw2 = (innerW - 8f) / 2f;
-            DrawMiniToggle(b, pad, 65f, mw2, 31f, "sweep", "Mouse Sweep", world.MouseSweepOn, () =>
+            DrawMiniToggle(b, pad, 62f, mw2, 29f, "sweep", "Mouse Sweep", world.MouseSweepOn, () =>
             {
                 world.MouseSweepOn = !world.MouseSweepOn;
                 SaveSetting("mouseSweep", world.MouseSweepOn);
             });
-            DrawMiniToggle(b, pad + mw2 + 8f, 65f, mw2, 31f, "balls", "Snowballs", world.SnowballsOn, () =>
+            DrawMiniToggle(b, pad + mw2 + 8f, 62f, mw2, 29f, "balls", "Snowballs", world.SnowballsOn, () =>
             {
                 world.SnowballsOn = !world.SnowballsOn;
                 SaveSetting("snowballs", world.SnowballsOn);
             });
-            DrawMiniToggle(b, pad, 100f, mw2, 31f, "shake", "Window Shake", world.WindowShakeOn, () =>
+            DrawMiniToggle(b, pad, 94f, mw2, 29f, "shake", "Window Shake", world.WindowShakeOn, () =>
             {
                 world.WindowShakeOn = !world.WindowShakeOn;
                 SaveSetting("winShake", world.WindowShakeOn);
             });
-            DrawMiniToggle(b, pad + mw2 + 8f, 100f, mw2, 31f, "clickb", "Click Burst", world.ClickBurstOn, () =>
+            DrawMiniToggle(b, pad + mw2 + 8f, 94f, mw2, 29f, "clickb", "Click Burst", world.ClickBurstOn, () =>
             {
                 world.ClickBurstOn = !world.ClickBurstOn;
                 SaveSetting("clickBurst", world.ClickBurstOn);
             });
-            DrawMiniToggle(b, pad, 135f, mw2, 31f, "fire_on", "Cozy Campfire", world.CampfireOn, () =>
+            DrawMiniToggle(b, pad, 126f, mw2, 29f, "fire_on", "Cozy Campfire", world.CampfireOn, () =>
             {
                 world.CampfireOn = !world.CampfireOn;
                 SaveSetting("campfire", world.CampfireOn);
             });
-            DrawMiniToggle(b, pad + mw2 + 8f, 135f, mw2, 31f, "foot_on", "Footprints & Drips", world.FootprintsOn, () =>
+            DrawMiniToggle(b, pad + mw2 + 8f, 126f, mw2, 29f, "foot_on", "Footprints & Drips", world.FootprintsOn, () =>
             {
                 world.FootprintsOn = !world.FootprintsOn;
                 SaveSetting("footprints", world.FootprintsOn);
             });
-            DrawMiniToggle(b, pad, 170f, mw2, 31f, "sling_on", "Gulail (Slingshot)", world.SlingshotOn, () =>
+            DrawMiniToggle(b, pad, 158f, mw2, 29f, "sling_on", "Gulail (Slingshot)", world.SlingshotOn, () =>
             {
                 world.SetSlingshotEnabled(!world.SlingshotOn);
                 SaveSetting("slingshot", world.SlingshotOn);
             });
-            DrawMiniToggle(b, pad + mw2 + 8f, 170f, mw2, 31f, "fest_on", "Festive Gifts & Bells", world.FestivePropsOn, () =>
+            DrawMiniToggle(b, pad + mw2 + 8f, 158f, mw2, 29f, "fest_on", "Festive Gifts & Bells", world.FestivePropsOn, () =>
             {
                 world.FestivePropsOn = !world.FestivePropsOn;
                 SaveSetting("festiveProps", world.FestivePropsOn);
             });
+            DrawMiniToggle(b, pad, 190f, mw2, 29f, "fs_snow", "Full-Screen Snow", world.FullScreenSnowOn, () =>
+            {
+                world.FullScreenSnowOn = !world.FullScreenSnowOn;
+                SaveSetting("fullScreenSnow", world.FullScreenSnowOn);
+            });
+            DrawMiniToggle(b, pad + mw2 + 8f, 190f, mw2, 29f, "layer_br", "Layer Brush", world.LayerBrushOn, () =>
+            {
+                world.LayerBrushOn = !world.LayerBrushOn;
+                if (world.LayerBrushOn && !world.MouseSweepOn) { world.MouseSweepOn = true; SaveSetting("mouseSweep", true); }
+                SaveSetting("layerBrush", world.LayerBrushOn);
+            });
 
-            AddText(pad, 210f, innerW, 14f, "MOUSE TRAIL EFFECT", GdiColor(184, 188, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            DrawSegmented(b, pad, 227f, innerW, 30f, "trail", new[] { "None", "Snowdust", "Sparkles", "Bubbles" }, world.MouseTrailMode, idx =>
+            AddText(pad, 226f, innerW, 14f, "MOUSE TRAIL EFFECT", GdiColor(184, 188, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawSegmented(b, pad, 242f, innerW, 28f, "trail", new[] { "None", "Snowdust", "Sparkles", "Bubbles" }, world.MouseTrailMode, idx =>
             {
                 world.MouseTrailMode = idx;
                 SaveSettingRaw("trail", idx.ToString());
             });
 
-            AddText(pad, 266f, innerW, 14f, "SNOW & WATER LAYER DEPTH", GdiColor(184, 188, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            DrawSegmented(b, pad, 283f, innerW, 28f, "layerw", new[] { "Thin", "Normal", "Thick", "Deep" }, world.LayerLevel, idx =>
+            AddText(pad, 278f, innerW, 14f, "SNOW & WATER LAYER DEPTH", GdiColor(184, 188, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawSegmented(b, pad, 294f, innerW, 27f, "layerw", new[] { "Thin", "Normal", "Thick", "Deep" }, world.LayerLevel, idx =>
             {
                 world.SetLayerLevel(idx);
                 settings["layerWidth"] = idx.ToString();
                 settings["layerScale"] = world.CustomLayerScale.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
                 FlushSettings();
             });
-            DrawSlider(b, pad, 315f, innerW, 26f, "sl_layer", "Custom Depth", $"{world.CustomLayerScale:0.00}x",
-                       (world.CustomLayerScale - 0.30f) / 2.90f, t01 =>
+            DrawSlider(b, pad, 325f, innerW, 26f, "sl_layer", "Custom Depth", $"{world.CustomLayerScale:0.00}x",
+                       (world.CustomLayerScale - 0.30f) / 4.70f, t01 =>
             {
-                float val = MathF.Round((0.30f + t01 * 2.90f) * 100f) / 100f;
+                float val = MathF.Round((0.30f + t01 * 4.70f) * 100f) / 100f;
                 world.SetCustomLayerScale(val);
                 settings["layerScale"] = world.CustomLayerScale.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
                 settings["layerWidth"] = world.LayerLevel.ToString();
             });
 
-            AddText(pad, 350f, innerW, 14f, "SPLASH & CURSOR PHYSICS", GdiColor(184, 188, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            DrawSegmented(b, pad, 367f, innerW, 28f, "splash", new[] { "Off", "Low", "Normal", "High" }, world.SplashLevel, idx =>
+            AddText(pad, 358f, innerW, 14f, "SPLASH & CURSOR PHYSICS", GdiColor(184, 188, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawSegmented(b, pad, 374f, innerW, 27f, "splash", new[] { "Off", "Low", "Normal", "High" }, world.SplashLevel, idx =>
             {
                 world.SplashLevel = idx;
                 SaveSettingRaw("sweepSplash", idx.ToString());
             });
 
-            DrawSlider(b, pad, 399f, innerW, 26f, "sl_mrad", "Mouse Radius", $"{(int)MathF.Round(world.MouseRadius)}px",
+            DrawSlider(b, pad, 405f, innerW, 26f, "sl_mrad", "Mouse Radius", $"{(int)MathF.Round(world.MouseRadius)}px",
                        (world.MouseRadius - 20f) / 120f, t01 =>
             {
                 world.MouseRadius = MathF.Round(20f + t01 * 120f);
                 settings["mouseRadius"] = ((int)world.MouseRadius).ToString();
             });
 
-            DrawCard(b, pad, 434f, mw2, 36f, 10, false, "spawn_sm");
-            AddText(pad, 434f, mw2, 36f, "Spawn Big Snowman", GdiColor(172, 228, 255), fontSemi);
-            popHits.Add((pad, 434f, mw2, 36f, "spawn_sm", () => world.SpawnBigSnowman()));
+            float mw3 = (innerW - 12f) / 3f;
+            DrawCard(b, pad, 439f, mw3, 35f, 10, false, "spawn_sm");
+            AddText(pad, 439f, mw3, 35f, "Spawn Snowman", GdiColor(172, 228, 255), fontSmall);
+            popHits.Add((pad, 439f, mw3, 35f, "spawn_sm", () => world.SpawnBigSnowman()));
 
-            DrawCard(b, pad + mw2 + 8f, 434f, mw2, 36f, 10, false, "clr_r");
-            AddText(pad + mw2 + 8f, 434f, mw2, 36f, "Clear All Weather Piles", GdiColor(246, 248, 255), fontSemi);
-            popHits.Add((pad + mw2 + 8f, 434f, mw2, 36f, "clr_r", () => { EndDrag(); world.ClearAll(); }));
+            DrawCard(b, pad + mw3 + 6f, 439f, mw3, 35f, 10, false, "rem_layer");
+            AddText(pad + mw3 + 6f, 439f, mw3, 35f, "-1 Snow Layer", GdiColor(252, 228, 152), fontSmall);
+            popHits.Add((pad + mw3 + 6f, 439f, mw3, 35f, "rem_layer", () => world.RemoveSnowLayer()));
 
-            AddText(pad, 478f, innerW, 44f, "Drag the Gulail pouch to aim & shoot snowmen, gifts & jingle bells!\nScroll mouse wheel over any slider for smooth adjustments.", GdiColor(170, 176, 200), fontSmall, DT_CENTER);
+            DrawCard(b, pad + (mw3 + 6f) * 2f, 439f, mw3, 35f, 10, false, "clr_r");
+            AddText(pad + (mw3 + 6f) * 2f, 439f, mw3, 35f, "Clear All", GdiColor(246, 248, 255), fontSmall);
+            popHits.Add((pad + (mw3 + 6f) * 2f, 439f, mw3, 35f, "clr_r", () => { EndDrag(); world.ClearAll(); }));
+
+            AddText(pad, 482f, innerW, 44f, "Turn on Layer Brush or click '-1 Snow Layer' to remove snow layer-by-layer.\nDrag Gulail pouch to shoot snowmen, gifts & jingle bells!", GdiColor(170, 176, 200), fontSmall, DT_CENTER);
         }
         else if (activeTab == 2) // Vehicles
         {
