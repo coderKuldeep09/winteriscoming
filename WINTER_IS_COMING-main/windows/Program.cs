@@ -26,8 +26,8 @@ static class Cfg
     public static int TargetFlakes = 460;          // number of flakes falling at the same time
     public const float ColW = 3;                   // width of one column of the snow height map
     public const float WindowPileMax = 16;         // max snow height on top of a window
-    public const float GroundPileMax = 34;         // max snow height at the bottom of the screen
-    public const float TaskbarPileMax = 18;        // max snow height on the taskbar
+    public const float GroundPileMax = 52;         // max snow height at the bottom of the screen
+    public const float TaskbarPileMax = 32;        // max snow height on the taskbar
     public const float TaskbarGain = 2.0f;         // snow on the taskbar builds up this much faster
     public const float Gravity = 900;              // gravity for snow sliding off
     public const float PollInterval = 1f / 60f;    // smooth 60Hz window position tracking
@@ -682,7 +682,7 @@ sealed class SnowWorld
     public float CampfireX = 96f;
     bool initialSnowmanPending = true;
     public float CelebrationTimer;
-    public float SleighX = -120f, NextSleighAt = 7f;
+    public float SleighX = -120f, NextSleighAt = 4f;
     public float CometTimer = 14f, CometX, CometY, CometVx, CometVy, CometLife;
     SceneKind lastBuddyScene = (SceneKind)(-1);
     bool lastBuddyAuto, lastBuddyMix;
@@ -1852,6 +1852,18 @@ sealed class SnowWorld
             }
         }
         float total = p.Total;
+        // Shaking a snowy window dislodges 2-3 glowing cool-blue snowballs cascading down (like the reel)
+        if (id != GroundId && !p.HangDown && total > 18f && Balls.Count < Cfg.MaxBalls + 4)
+        {
+            int burstBalls = total > 65f ? 3 : 2;
+            for (int bi = 0; bi < burstBalls; bi++)
+            {
+                float bx = p.MinX + p.Width * ((bi + 0.5f) / burstBalls + Rnd.F(-0.12f, 0.12f));
+                var sb = new Snowball { X = Math.Clamp(bx, p.MinX + 12f, p.MinX + p.Width - 12f), Y = p.TopY - 8f, R = Rnd.F(9f, 13.5f) };
+                sb.Drop(fx * 0.45f + Rnd.F(-110f, 110f), MathF.Min(fy * 0.35f, -40f) - Rnd.F(85f, 175f));
+                Balls.Add(sb);
+            }
+        }
         if (total > 0.5f)
         {
             float budget = Math.Max(0, ParticleCap - Flakes.Count);
@@ -2624,8 +2636,38 @@ sealed class SnowWorld
         Balls.Add(baseBall);
         Balls.Add(midBall);
         Balls.Add(headBall);
+
+        // Also place a cute tiny companion snowman near the bottom-right corner if fewer than 2 snowmen exist
+        int snowmanCount = 0;
+        foreach (var ex in Balls) if (ex.Decor == 1 && !ex.Falling && !ex.Hidden) snowmanCount++;
+        if (snowmanCount < 2 && W > 680f)
+        {
+            float mx = Math.Clamp(W - 228f, x + 95f, W - 210f);
+            if (MathF.Abs(mx - x) < 75f) mx = Math.Clamp(x - 95f, 245f, W - 210f);
+            var mg = GroundForX(mx) ?? g;
+            if (mg != null && MathF.Abs(mx - x) >= 68f)
+            {
+                var mb = new Snowball { X = mx, R = 19f, Pile = mg, PopScale = 0.55f, WobbleAmp = 2.0f };
+                mb.Y = mg.TopY - mb.R + 1.5f;
+                var mm = new Snowball { X = mx, R = 14.5f, Below = mb, Decor = 2, PopScale = 0.55f, WobbleAmp = 2.8f };
+                mm.Y = mb.Y - mb.R * 0.86f - mm.R * 0.80f;
+                var mh = new Snowball { X = mx, R = 11f, Below = mm, Decor = 1, PopScale = 0.55f, WobbleAmp = 3.5f };
+                mh.Y = mm.Y - mm.R * 0.86f - mh.R * 0.80f;
+                Balls.Add(mb);
+                Balls.Add(mm);
+                Balls.Add(mh);
+            }
+        }
         TrimBalls(headBall);
         SpawnSplash(x, g.TopY - 40f, 0.94f, 0.98f, 1.0f, 10, 28f, addRipple: false);
+    }
+
+    public Snowball DraggedSnowmanSnapTarget()
+    {
+        if (dragBall == null) return null;
+        var tgt = StackTarget(dragBall);
+        if (tgt == null) return null;
+        return Stack(BaseOf(tgt)).Count == 2 ? tgt : null;
     }
 
     public void SetSlingshotEnabled(bool on)
@@ -2650,7 +2692,14 @@ sealed class SnowWorld
 
     public (float x, float y) TreeBasePos()
     {
-        float tx = Math.Clamp(W - 118f, 260f, MathF.Max(260f, W - 90f));
+        float tx = Math.Clamp(W - 114f, 260f, MathF.Max(260f, W - 90f));
+        var g = GroundForX(tx);
+        return (tx, g?.TopY ?? H);
+    }
+
+    public (float x, float y) SecondTreeBasePos()
+    {
+        float tx = Math.Clamp(W - 166f, 230f, MathF.Max(230f, W - 140f));
         var g = GroundForX(tx);
         return (tx, g?.TopY ?? H);
     }
@@ -2659,8 +2708,13 @@ sealed class SnowWorld
     {
         var (tx, ty) = TreeBasePos();
         var g = GroundForX(tx);
-        if (g == null || (!g.IsTaskbar && IsPointInWindow(tx, ty - 40f, 8f))) return false;
-        return MathF.Abs(mx - tx) <= 28f + pad && my >= ty - 86f - pad && my <= ty + 6f + pad;
+        bool hitMain = g != null && (g.IsTaskbar || !IsPointInWindow(tx, ty - 40f, 8f))
+            && MathF.Abs(mx - tx) <= 28f + pad && my >= ty - 86f - pad && my <= ty + 6f + pad;
+        if (hitMain) return true;
+        var (tx2, ty2) = SecondTreeBasePos();
+        var g2 = GroundForX(tx2);
+        return g2 != null && (g2.IsTaskbar || !IsPointInWindow(tx2, ty2 - 30f, 8f))
+            && MathF.Abs(mx - tx2) <= 22f + pad && my >= ty2 - 64f - pad && my <= ty2 + 6f + pad;
     }
 
     ParachuteGift GiftAt(float mx, float my)
@@ -4440,7 +4494,9 @@ sealed class SnowWorld
             return;
         }
         Crane.SurfaceOrderIndex = orderIdx;
-        Crane.Y = p.TopY;
+        int colUnder = p.Col(Crane.X);
+        float snowLift = colUnder >= 0 ? MathF.Min(5.5f, p.H[colUnder] * 0.28f) : 0f;
+        Crane.Y = Lerp(Crane.Y, p.TopY - snowLift, MathF.Min(1f, dt * 10f));
         Crane.BladeDrop = Lerp(Crane.BladeDrop, 1f, MathF.Min(1, dt * 10));
 
         if (Crane.EdgePause > 0) { Crane.EdgePause -= dt; return; }
@@ -5808,9 +5864,11 @@ unsafe static class Render
 
     // A snowball: white with a soft blue-grey shade toward the lower right, a highlight top-left,
     // and little specks that turn as it rolls
-    public static void Ball(uint* buf, int bw, int bh, Snowball ball, float s)
+    public static void Ball(uint* buf, int bw, int bh, Snowball ball, float s, bool lowPower = false, bool previewEyes = false)
     {
         float cx = ball.X * s, cy = ball.Y * s, R = ball.R * ball.PopScale * s;
+        if (!lowPower && ball.Falling && !ball.KeepDecorWhileFalling)
+            Glow(buf, bw, bh, cx, cy, R * 1.95f, 0.34f, 0.60f, 0.88f, 1.0f);
         if (ball.Below == null && !ball.Falling && !ball.Dragging && R > 4f * s)
             RoundRect(buf, bw, bh, cx, cy + R * 0.90f, R * 0.85f, R * 0.14f, R * 0.14f, 0, cx, cy, 0.10f, 0.18f, 0.30f, 0.22f);
         float hx = cx - 0.12f * R * 2, hy = cy - 0.14f * R * 2;     // highlight, up and to the left
@@ -5840,6 +5898,11 @@ unsafe static class Render
         }
         if (ball.Decor == 1) Head(buf, bw, bh, cx, cy, R, s);
         else if (ball.Decor == 2) Body(buf, bw, bh, cx, cy, R, s);
+        else if (previewEyes)
+        {
+            for (int sx = -1; sx <= 1; sx += 2)
+                Circle(buf, bw, bh, cx + sx * R * 0.30f, cy - R * 0.16f, MathF.Max(1.2f * s, R * 0.10f), 0.08f, 0.09f, 0.12f);
+        }
     }
 
     // Snowman head: coal eyes with glints, carrot nose, smile, red-and-white striped scarf, Santa hat
@@ -6387,16 +6450,24 @@ unsafe static class Render
         for (int gi = 0; gi < w.Grounds.Count; gi++) Pile(buf, bw, bh, w.Grounds[gi], w.Time, s, w.StormFlash, warmSun);
         if (!w.PowerSaving) DrawSplashes(buf, bw, bh, w, s);
         if (!w.PowerSaving && w.FootprintsOn) DrawFootprints(buf, bw, bh, w, s);
+        if (w.EffectiveFestivePropsOn && (w.HasWeather(SceneKind.Snow) || w.HasWeather(SceneKind.Storm) || w.HasWeather(SceneKind.Aurora)))
+            DrawScreenFrost(buf, bw, bh, w, s);
         if (w.EffectiveCampfireOn && (w.HasWeather(SceneKind.Snow) || w.HasWeather(SceneKind.Stars) || w.HasWeather(SceneKind.Aurora) || w.HasWeather(SceneKind.Fireflies) || w.HasWeather(SceneKind.Leaves)))
             DrawCampfire(buf, bw, bh, w, s);
         if (w.EffectiveFestivePropsOn) DrawChristmasTree(buf, bw, bh, w, s);
         if (!w.PowerSaving) foreach (var rp in w.Ripples) DrawRipple(buf, bw, bh, rp, s);
         if (w.EffectiveLightsOn) foreach (var ls in w.Lights.Values) Lights(buf, bw, bh, ls, w.Time, s);
         // Lower balls first, so a snowman's head sits in front of its body; a dragged ball goes on top
+        var snapTgt = w.DraggedSnowmanSnapTarget();
+        if (snapTgt != null)
+        {
+            float sx = snapTgt.X * s, sy = (snapTgt.Y - snapTgt.R * 1.15f) * s;
+            Glow(buf, bw, bh, sx, sy, snapTgt.R * 1.3f * s, 0.45f, 0.62f, 0.88f, 1.0f);
+        }
         drawOrder.Clear();
         foreach (var b in w.Balls) if (!b.Hidden) drawOrder.Add(b);
         drawOrder.Sort((a, b) => a.Dragging != b.Dragging ? (a.Dragging ? 1 : -1) : b.Y.CompareTo(a.Y));
-        foreach (var b in drawOrder) Ball(buf, bw, bh, b, s);
+        foreach (var b in drawOrder) Ball(buf, bw, bh, b, s, w.PowerSaving, b.Dragging && b.Decor == 0 && snapTgt != null);
         if (w.EffectiveFestivePropsOn) { DrawParachuteGifts(buf, bw, bh, w, s); DrawHangingBells(buf, bw, bh, w, s); }
         if (w.EffectiveSlingshotOn) DrawSlingshot(buf, bw, bh, w, s);
         DrawSlingShots(buf, bw, bh, w, s);
@@ -6839,27 +6910,62 @@ unsafe static class Render
         }
     }
 
-    static void DrawChristmasTree(uint* buf, int bw, int bh, SnowWorld w, float s)
+    static void DrawScreenFrost(uint* buf, int bw, int bh, SnowWorld w, float s)
     {
-        var (txLog, tyLog) = w.TreeBasePos();
+        float pulse = 0.82f + 0.18f * MathF.Sin(w.Time * 1.4f);
+        int edge = Math.Clamp((int)MathF.Round(18f * s), 6, Math.Min(bw, bh) / 8);
+        float invE = 1f / edge;
+        for (int y = 0; y < bh; y++)
+        {
+            int dy = Math.Min(y, bh - 1 - y);
+            uint* row = buf + (long)y * bw;
+            if (dy < edge)
+            {
+                float fy = (1f - dy * invE);
+                float aEdge = fy * fy * 0.20f * pulse;
+                for (int x = 0; x < bw; x++)
+                {
+                    int dx = Math.Min(x, bw - 1 - x);
+                    float a = aEdge;
+                    if (dx < edge) { float fx = 1f - dx * invE; a = MathF.Max(a, fx * fx * 0.24f * pulse); }
+                    Blend(row + x, a, 0.72f, 0.90f, 1.0f);
+                }
+            }
+            else
+            {
+                for (int x = 0; x < edge; x++)
+                {
+                    float fx = 1f - x * invE;
+                    float a = fx * fx * 0.20f * pulse;
+                    Blend(row + x, a, 0.72f, 0.90f, 1.0f);
+                    Blend(row + (bw - 1 - x), a, 0.72f, 0.90f, 1.0f);
+                }
+            }
+        }
+        float cr = 56f * s;
+        Glow(buf, bw, bh, 0f, 0f, cr, 0.22f * pulse, 0.78f, 0.93f, 1.0f);
+        Glow(buf, bw, bh, bw - 1f, 0f, cr, 0.22f * pulse, 0.78f, 0.93f, 1.0f);
+        Glow(buf, bw, bh, 0f, bh - 1f, cr, 0.18f * pulse, 0.78f, 0.93f, 1.0f);
+        Glow(buf, bw, bh, bw - 1f, bh - 1f, cr, 0.18f * pulse, 0.78f, 0.93f, 1.0f);
+    }
+
+    static void DrawOneTree(uint* buf, int bw, int bh, SnowWorld w, float txLog, float tyLog, float scaleTree, float s, float phaseOff)
+    {
         var g = w.GroundForX(txLog);
-        if (g == null || (!g.IsTaskbar && w.IsPointInWindow(txLog, tyLog - 40f, 8f))) return;
-        float sway = MathF.Sin(w.TreeWobblePhase) * w.TreeWobble * 5.5f * s;
+        if (g == null || (!g.IsTaskbar && w.IsPointInWindow(txLog, tyLog - 35f * scaleTree, 8f))) return;
+        float ts = s * scaleTree;
+        float sway = MathF.Sin(w.TreeWobblePhase + phaseOff) * w.TreeWobble * 5.5f * ts;
         float tx = txLog * s, ty = tyLog * s;
 
-        // Trunk & snow base
-        RoundRect(buf, bw, bh, tx, ty - 7f * s, 5.5f * s, 7f * s, 1.5f * s, 0, tx, ty, 0.42f, 0.25f, 0.13f);
-        // Three layered pine tiers
-        Triangle(buf, bw, bh, tx - 28f * s, ty - 13f * s, tx + 28f * s, ty - 13f * s, tx + sway * 0.35f, ty - 46f * s, 0.10f, 0.42f, 0.22f);
-        Triangle(buf, bw, bh, tx - 22f * s + sway * 0.25f, ty - 33f * s, tx + 22f * s + sway * 0.25f, ty - 33f * s, tx + sway * 0.65f, ty - 64f * s, 0.12f, 0.50f, 0.26f);
-        Triangle(buf, bw, bh, tx - 15f * s + sway * 0.55f, ty - 51f * s, tx + 15f * s + sway * 0.55f, ty - 51f * s, tx + sway, ty - 80f * s, 0.15f, 0.58f, 0.30f);
+        RoundRect(buf, bw, bh, tx, ty - 7f * ts, 5.5f * ts, 7f * ts, 1.5f * ts, 0, tx, ty, 0.42f, 0.25f, 0.13f);
+        Triangle(buf, bw, bh, tx - 28f * ts, ty - 13f * ts, tx + 28f * ts, ty - 13f * ts, tx + sway * 0.35f, ty - 46f * ts, 0.10f, 0.42f, 0.22f);
+        Triangle(buf, bw, bh, tx - 22f * ts + sway * 0.25f, ty - 33f * ts, tx + 22f * ts + sway * 0.25f, ty - 33f * ts, tx + sway * 0.65f, ty - 64f * ts, 0.12f, 0.50f, 0.26f);
+        Triangle(buf, bw, bh, tx - 15f * ts + sway * 0.55f, ty - 51f * ts, tx + 15f * ts + sway * 0.55f, ty - 51f * ts, tx + sway, ty - 80f * ts, 0.15f, 0.58f, 0.30f);
 
-        // Glowing star on top
-        float sx = tx + sway, sy = ty - 82f * s;
-        if (!w.PowerSaving) Glow(buf, bw, bh, sx, sy, 14f * s, 0.62f, 1.0f, 0.88f, 0.26f);
-        Circle(buf, bw, bh, sx, sy, 4.2f * s, 1.0f, 0.90f, 0.28f);
+        float sx = tx + sway, sy = ty - 82f * ts;
+        if (!w.PowerSaving) Glow(buf, bw, bh, sx, sy, 14f * ts, 0.62f, 1.0f, 0.88f, 0.26f);
+        Circle(buf, bw, bh, sx, sy, 4.2f * ts, 1.0f, 0.90f, 0.28f);
 
-        // Twinkling ornaments
         (float ox, float oy, float r, float gr, float bl, float ph)[] orns =
         {
             (-13f, -21f, 1.0f, 0.22f, 0.26f, 0.2f), (11f, -23f, 0.28f, 0.84f, 1.0f, 1.5f),
@@ -6868,12 +6974,20 @@ unsafe static class Render
         };
         foreach (var o in orns)
         {
-            float ox = tx + o.ox * s + sway * ((-o.oy) / 80f);
-            float oy = ty + o.oy * s;
-            float pulse = 0.65f + 0.35f * MathF.Sin(w.Time * 3.4f + o.ph);
-            if (!w.PowerSaving) Glow(buf, bw, bh, ox, oy, 7.5f * s, 0.55f * pulse, o.r, o.gr, o.bl);
-            Circle(buf, bw, bh, ox, oy, 2.5f * s, o.r, o.gr, o.bl, 0.85f + 0.15f * pulse);
+            float ox = tx + o.ox * ts + sway * ((-o.oy) / 80f);
+            float oy = ty + o.oy * ts;
+            float pulse = 0.65f + 0.35f * MathF.Sin(w.Time * 3.4f + o.ph + phaseOff);
+            if (!w.PowerSaving) Glow(buf, bw, bh, ox, oy, 7.5f * ts, 0.55f * pulse, o.r, o.gr, o.bl);
+            Circle(buf, bw, bh, ox, oy, 2.5f * ts, o.r, o.gr, o.bl, 0.85f + 0.15f * pulse);
         }
+    }
+
+    static void DrawChristmasTree(uint* buf, int bw, int bh, SnowWorld w, float s)
+    {
+        var (tx2, ty2) = w.SecondTreeBasePos();
+        DrawOneTree(buf, bw, bh, w, tx2, ty2, 0.74f, s, 1.7f);
+        var (tx1, ty1) = w.TreeBasePos();
+        DrawOneTree(buf, bw, bh, w, tx1, ty1, 1.0f, s, 0f);
     }
 
     static void DrawHangingBells(uint* buf, int bw, int bh, SnowWorld w, float s)
