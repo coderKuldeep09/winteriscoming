@@ -145,7 +145,8 @@ sealed class Pile
     public readonly float[] L, LeafCaps;      // current autumn leaf / blossom petal drift height
     public readonly float[] A, AmbCaps;       // current themed weather surface deposit height
     public readonly bool[] Occ;               // column hidden behind a window in front
-    public bool Dirty, WaterDirty, LeafDirty, LeafIsPink, AmbDirty, HangDown, IsTaskbar;
+    public bool Dirty, WaterDirty, LeafDirty, LeafIsPink, AmbDirty, HangDown, IsTaskbar, Uncapped;
+    public float FullScreenMaxH;
     public SceneKind AmbKind = SceneKind.Off;
     public float VisualAnchorY => HangDown ? MathF.Max(0f, TopY) : TopY;
 
@@ -165,16 +166,17 @@ sealed class Pile
     public void ApplyLayerScale(float layerScale)
     {
         float sc = Math.Clamp(layerScale, 0.30f, 5.00f);
-        MaxH = BaseMaxH * sc;
+        MaxH = Uncapped ? MathF.Max(140f, FullScreenMaxH) : BaseMaxH * sc;
         WaterMaxH = MathF.Min(BaseMaxH * 0.44f, 7.2f) * sc;
         float leafMaxH = MathF.Min(BaseMaxH * 0.65f, 11.5f) * sc;
         AmbMaxH = MathF.Min(BaseMaxH * 0.54f, 8.8f) * sc;
         int n = H.Length;
         float waterEdgeSpan = MathF.Max(6f, MathF.Min(12f, WaterMaxH * 1.2f));
+        float taperSpan = Uncapped ? 72f : MaxH * 2.2f;
         for (int i = 0; i < n; i++)
         {
             float edgeDist = MathF.Min(i + 0.5f, n - i - 0.5f) * Cfg.ColW;
-            float t = MathF.Min(1, edgeDist / (MaxH * 2.2f));
+            float t = MathF.Min(1, edgeDist / taperSpan);
             Caps[i] = MaxH * MathF.Sqrt(t);   // taper at both ends so it looks rounded
             if (H[i] > Caps[i]) { H[i] = Caps[i]; Dirty = true; }
             float wt = MathF.Min(1f, edgeDist / waterEdgeSpan);
@@ -673,6 +675,7 @@ sealed class SnowWorld
     public bool FestivePropsOn = true;
     public bool FullScreenSnowOn = true;
     public bool LayerBrushOn = false;
+    public bool FullSnowAutoClearing, CraneWaitingForFullSnow;
     public float SlingX = 172f;
     public bool SlingDragging;
     public float SlingPullX, SlingPullY, SlingBandVib, SlingBandTime, SlingTilt, SlingReload = 1f;
@@ -828,8 +831,11 @@ sealed class SnowWorld
             var sp = spans[i];
             Grounds.Add(new Pile(sp.MinX, sp.TopY, sp.Width, sp.IsTaskbar ? Cfg.TaskbarPileMax : Cfg.GroundPileMax, LayerScale)
             {
-                IsTaskbar = sp.IsTaskbar
+                IsTaskbar = sp.IsTaskbar,
+                Uncapped = FullScreenSnowOn,
+                FullScreenMaxH = H * 0.88f
             });
+            Grounds[^1].ApplyLayerScale(LayerScale);
         }
     }
 
@@ -878,9 +884,38 @@ sealed class SnowWorld
         for (int gi = 0; gi < Grounds.Count; gi++) ShavePile(Grounds[gi], GroundId);
     }
 
+    public void SetFullScreenSnow(bool on)
+    {
+        FullScreenSnowOn = on;
+        FullSnowAutoClearing = false;
+        CraneWaitingForFullSnow = false;
+        ApplyCurrentLayerScale();
+        if (on)
+        {
+            VehicleAuto = true;
+            SetCraneEnabled(true);
+            Crane.SurfaceId = GroundId;
+            Crane.SurfaceOrderIndex = -1;
+            Crane.BladeSnow = 0f;
+        }
+    }
+
+    public float GroundSnowAt(float x)
+    {
+        var g = GroundForX(x);
+        if (g == null) return 0f;
+        int c = g.Col(x);
+        return c >= 0 ? g.H[c] : 0f;
+    }
+
     void ApplyCurrentLayerScale()
     {
-        for (int i = 0; i < Grounds.Count; i++) Grounds[i].ApplyLayerScale(CustomLayerScale);
+        for (int i = 0; i < Grounds.Count; i++)
+        {
+            Grounds[i].Uncapped = FullScreenSnowOn;
+            Grounds[i].FullScreenMaxH = H * 0.88f;
+            Grounds[i].ApplyLayerScale(CustomLayerScale);
+        }
         foreach (var p in Piles.Values) p.ApplyLayerScale(CustomLayerScale);
     }
 
@@ -2218,7 +2253,7 @@ sealed class SnowWorld
                 f.Resting = false; f.RestSurfaceId = -1; f.InFront = false; f.Layer = 2; f.Kind = SceneKind.Fireflies;
                 f.Size = Rnd.F(1.2f, 2.2f); f.Alpha = 0.92f;
                 f.R = 1.0f; f.G = Rnd.F(0.45f, 0.85f); f.B = 0.14f;
-                f.X = CampfireX + Rnd.F(-8f, 8f); f.Y = fireGround.TopY - 6f;
+                f.X = CampfireX + Rnd.F(-8f, 8f); f.Y = fireGround.TopY - (FullScreenSnowOn ? GroundSnowAt(CampfireX) : 0f) - 6f;
                 f.Vx = Rnd.F(-16f, 16f); f.Vy = -Rnd.F(28f, 60f);
                 f.Life = Rnd.F(0.45f, 0.95f); f.MaxLife = f.Life;
             }
@@ -2380,9 +2415,9 @@ sealed class SnowWorld
         var g = GroundForX(SlingX);
         if (g == null) { ax = ay = baseY = 0f; return false; }
         ax = SlingX;
-        baseY = g.TopY;
+        baseY = g.TopY - (FullScreenSnowOn ? GroundSnowAt(SlingX) : 0f);
         ay = baseY - 52f;
-        return g.IsTaskbar || !IsPointInWindow(ax, ay + 12f, 6f);
+        return FullScreenSnowOn || g.IsTaskbar || !IsPointInWindow(ax, ay + 12f, 6f);
     }
 
     bool HitSlingshot(float mx, float my)
@@ -2731,14 +2766,14 @@ sealed class SnowWorld
     {
         float tx = Math.Clamp(W - 114f, 260f, MathF.Max(260f, W - 90f));
         var g = GroundForX(tx);
-        return (tx, g?.TopY ?? H);
+        return (tx, (g?.TopY ?? H) - (FullScreenSnowOn ? GroundSnowAt(tx) : 0f));
     }
 
     public (float x, float y) SecondTreeBasePos()
     {
         float tx = Math.Clamp(W - 166f, 230f, MathF.Max(230f, W - 140f));
         var g = GroundForX(tx);
-        return (tx, g?.TopY ?? H);
+        return (tx, (g?.TopY ?? H) - (FullScreenSnowOn ? GroundSnowAt(tx) : 0f));
     }
 
     bool HitChristmasTree(float mx, float my, float pad = 0f)
@@ -2921,7 +2956,7 @@ sealed class SnowWorld
             Ball.X = tx; Ball.Y = ty;
             return;
         }
-        float floorY = tg.TopY - Ball.R;
+        float floorY = tg.TopY - (FullScreenSnowOn ? GroundSnowAt(Ball.X) : 0f) - Ball.R;
         if (StrongWindActive)
         {
             float windPush = CurrentWind * (Ball.Y < floorY - 2f ? 0.65f : 0.36f);
@@ -3439,6 +3474,7 @@ sealed class SnowWorld
                 foreach (var w in Order)
                 {
                     if (!Piles.TryGetValue(w.Id, out var pile)) continue;
+                    if (FullScreenSnowOn && pilesSnow && !pile.HangDown && Rnd.F(0, 1) < 0.78f) continue;
                     bool catchAll = pile.HangDown && w.B >= H - 8f;
                     if (!catchAll && f.InFront && !isWaterDrop) continue;
                     if ((f.Clump || isLeaf || isWaterDrop) && w.Id == f.IgnoreId && t < f.IgnoreUntil) continue;
@@ -3468,7 +3504,7 @@ sealed class SnowWorld
                         if (!fg.Occ[c])
                         {
                             hitWaterDepth = fg.W[c];
-                            float gain = fg.IsTaskbar ? Cfg.TaskbarGain : 1;
+                            float gain = (fg.IsTaskbar ? Cfg.TaskbarGain : 1f) * (FullScreenSnowOn ? 3.2f : 1f);
                             if (pilesSnow) fg.Add(c, (f.Clump ? 1.6f : f.Size * 0.12f) * gain);
                             else if (isRain) fg.AddWater(c, (isWaterDrop ? 0.72f : (f.Kind == SceneKind.Storm ? 0.52f : 0.34f)) * gain * MathF.Max(1f, MathF.Sqrt(LayerScale)));
                             else if (isLeaf) fg.AddLeaf(c, (f.Clump ? 1.15f : 0.68f) * gain, f.Kind == SceneKind.Blossoms);
@@ -4087,7 +4123,8 @@ sealed class SnowWorld
                 }
                 int c = b.Pile.Col(b.X);
                 b.Hidden = c < 0 || b.Pile.Occ[c];   // hidden behind a window in front
-                b.Y = b.Pile.TopY - b.R + 1.5f;      // sits slightly sunk into the snow
+                float hAt = (FullScreenSnowOn && b.Pile.Uncapped && c >= 0) ? b.Pile.H[c] : 0f;
+                b.Y = b.Pile.TopY - hAt - b.R + 1.5f;      // sits slightly sunk into the snow
             }
             else b.Drop(0, 0);                       // lost its support
 
@@ -4410,7 +4447,25 @@ sealed class SnowWorld
                     }
                 }
                 if (p.H[c] <= 0.05f) continue;
-                float taken = p.H[c];
+                float taken;
+                if (FullScreenSnowOn && surfaceId == GroundId)
+                {
+                    float colX = p.ColX(c);
+                    bool inBladeStep = Crane.Dir > 0 ? (colX >= oldBlade && colX < newBlade) : (colX > newBlade && colX <= oldBlade);
+                    if (!inBladeStep) continue; // shave strictly once per blade pass (layer-by-layer)
+                    float layerSlice = MathF.Max(22f, H * 0.095f);
+                    taken = MathF.Min(p.H[c], layerSlice);
+                    p.H[c] -= taken;
+                    Crane.BladeSnow += taken * 0.25f;
+                    dirty = true;
+                    if (snowSpawned < maxS && taken > 0.35f && Rnd.F(0, 1) < sp.sProb && Flakes.Count < ParticleCap)
+                    {
+                        SpawnClump(newBlade + Crane.Dir * 3f, p.TopY - p.H[c] - 3f, Crane.Dir * Rnd.F(35, 105), Rnd.F(-55, 20), surfaceId, clumpIgnore);
+                        snowSpawned++;
+                    }
+                    continue;
+                }
+                taken = p.H[c];
                 p.H[c] = 0;
                 Crane.BladeSnow += taken;
                 dirty = true;
@@ -4462,6 +4517,55 @@ sealed class SnowWorld
 
     void StepCrane(float dt)
     {
+        if (FullScreenSnowOn)
+        {
+            if (Crane.SurfaceId != GroundId && Crane.State == CraneState.Patrol)
+            {
+                Crane.SurfaceId = GroundId;
+                Crane.SurfaceOrderIndex = -1;
+            }
+            float sumH = 0f; int cntH = 0;
+            for (int gi = 0; gi < Grounds.Count; gi++)
+            {
+                var g = Grounds[gi];
+                for (int ci = 0; ci < g.Count; ci++) if (!g.Occ[ci]) { sumH += g.H[ci]; cntH++; }
+            }
+            float avgH = cntH > 0 ? sumH / cntH : 0f;
+            float triggerH = MathF.Max(135f, H * 0.36f);
+            if (!FullSnowAutoClearing)
+            {
+                if (avgH >= triggerH)
+                {
+                    FullSnowAutoClearing = true;
+                    CraneWaitingForFullSnow = false;
+                    Crane.SurfaceId = GroundId;
+                    Crane.SurfaceOrderIndex = -1;
+                    Crane.State = CraneState.Patrol;
+                    Crane.X = 28f;
+                    Crane.Dir = 1;
+                    Crane.Y = (GroundForX(Crane.X)?.TopY ?? H) - GroundSnowAt(Crane.X);
+                }
+                else
+                {
+                    CraneWaitingForFullSnow = true;
+                    return;
+                }
+            }
+            else if (avgH <= 3.5f)
+            {
+                FullSnowAutoClearing = false;
+                CraneWaitingForFullSnow = true;
+                Crane.BladeSnow = 0f;
+                return;
+            }
+            CraneWaitingForFullSnow = false;
+        }
+        else
+        {
+            FullSnowAutoClearing = false;
+            CraneWaitingForFullSnow = false;
+        }
+
         // Initial spawn: drop gently onto the frontmost visible snowy window (or taskbar)
         if (Crane.SurfaceId == -1 && Crane.State == CraneState.Patrol)
         {
@@ -4532,8 +4636,9 @@ sealed class SnowWorld
         }
         Crane.SurfaceOrderIndex = orderIdx;
         int colUnder = p.Col(Crane.X);
-        float snowLift = colUnder >= 0 ? MathF.Min(5.5f, p.H[colUnder] * 0.28f) : 0f;
-        Crane.Y = Lerp(Crane.Y, p.TopY - snowLift, MathF.Min(1f, dt * 10f));
+        float surfH = colUnder >= 0 ? p.H[colUnder] : 0f;
+        float snowLift = (FullScreenSnowOn && Crane.SurfaceId == GroundId) ? surfH : MathF.Min(5.5f, surfH * 0.28f);
+        Crane.Y = Lerp(Crane.Y, p.TopY - snowLift, MathF.Min(1f, dt * 12f));
         Crane.BladeDrop = Lerp(Crane.BladeDrop, 1f, MathF.Min(1, dt * 10));
 
         if (Crane.EdgePause > 0) { Crane.EdgePause -= dt; return; }
@@ -5116,7 +5221,9 @@ sealed class SnowWorld
                 if (surf == null) continue;
             }
             b.SurfaceOrderIndex = surfIdx;
-            b.Y = surf.TopY;
+            int bCol = surf.Col(b.X);
+            float bSnow = (FullScreenSnowOn && surf.Uncapped && bCol >= 0) ? surf.H[bCol] : 0f;
+            b.Y = surf.TopY - bSnow;
             float minX, maxX;
             if (b.SurfaceId == GroundId) GetGroundBounds(18f, out minX, out maxX);
             else
@@ -6833,8 +6940,9 @@ unsafe static class Render
     {
         var cg = w.GroundForX(w.CampfireX);
         if (cg == null) return;
-        float cx = w.CampfireX * s, cy = cg.TopY * s;
-        if (w.IsPointInWindow(w.CampfireX, cg.TopY - 8f, 12f)) return;
+        float fireSnow = w.FullScreenSnowOn ? w.GroundSnowAt(w.CampfireX) : 0f;
+        float cx = w.CampfireX * s, cy = (cg.TopY - fireSnow) * s;
+        if (!w.FullScreenSnowOn && w.IsPointInWindow(w.CampfireX, cg.TopY - 8f, 12f)) return;
         float flick = 0.85f + 0.15f * MathF.Sin(w.Time * 11.5f);
         float sway = MathF.Sin(w.Time * 7.2f) * 2.2f * s;
         // Warm glow & flickering flames
@@ -7588,7 +7696,7 @@ unsafe static class Render
     public static void Crane(uint* buf, int bw, int bh, SnowWorld w, float s)
     {
         var c = w.Crane;
-        if (c.SurfaceId == -1 && c.State == CraneState.Patrol) return;
+        if (w.CraneWaitingForFullSnow || (c.SurfaceId == -1 && c.State == CraneState.Patrol)) return;
 
         clipBuf = buf; clipBw = bw; clipScale = s; clipWins = w.Order;
         var cg = w.GroundForX(c.X);
@@ -8716,6 +8824,7 @@ static unsafe class Program
             world.SetCustomLayerScale(savedLayerScale);
         else
             world.SetLayerLevel(savedLayer);
+        world.SetFullScreenSnow(SettingDefaultTrue("fullScreenSnow"));
         SyncSceneWallpaper(force: true);
         SyncHotkey();
         CheckPowerStatus(0.0, force: true);
@@ -9567,7 +9676,7 @@ static unsafe class Program
         world.BuddyPlayOn = true;
         world.SetSlingshotEnabled(true);
         world.FestivePropsOn = true;
-        world.FullScreenSnowOn = true;
+        world.SetFullScreenSnow(true);
         world.LayerBrushOn = false;
         Array.Clear(wpVariants);
         Cfg.TargetFlakes = 460;
@@ -10602,8 +10711,10 @@ static unsafe class Program
             });
             DrawMiniToggle(b, pad, 190f, mw2, 29f, "fs_snow", "Full-Screen Snow", world.FullScreenSnowOn, () =>
             {
-                world.FullScreenSnowOn = !world.FullScreenSnowOn;
+                world.SetFullScreenSnow(!world.FullScreenSnowOn);
                 SaveSetting("fullScreenSnow", world.FullScreenSnowOn);
+                SaveSetting("snowCrane", world.CraneOn);
+                SaveSetting("vehicleAuto", world.VehicleAuto);
             });
             DrawMiniToggle(b, pad + mw2 + 8f, 190f, mw2, 29f, "layer_br", "Layer Brush", world.LayerBrushOn, () =>
             {
@@ -10619,22 +10730,35 @@ static unsafe class Program
                 SaveSettingRaw("trail", idx.ToString());
             });
 
-            AddText(pad, 278f, innerW, 14f, "SNOW & WATER LAYER DEPTH", GdiColor(184, 188, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            DrawSegmented(b, pad, 294f, innerW, 27f, "layerw", new[] { "Thin", "Normal", "Thick", "Deep" }, world.LayerLevel, idx =>
+            if (world.FullScreenSnowOn)
             {
-                world.SetLayerLevel(idx);
-                settings["layerWidth"] = idx.ToString();
-                settings["layerScale"] = world.CustomLayerScale.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
-                FlushSettings();
-            });
-            DrawSlider(b, pad, 325f, innerW, 26f, "sl_layer", "Custom Depth", $"{world.CustomLayerScale:0.00}x",
-                       (world.CustomLayerScale - 0.30f) / 4.70f, t01 =>
+                AddText(pad, 278f, innerW, 14f, "LAYER DEPTH — OFF (FULL-SCREEN AUTO)", GdiColor(138, 146, 170), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                float bx = (pad + innerW * 0.5f) * scale, by = 322f * scale;
+                Render.RoundRect(b, popW, popH, bx, by, innerW * 0.5f * scale, 26f * scale, 10f * scale, 0, bx, by, 0.10f, 0.12f, 0.18f, 0.72f);
+                string autoNote = world.FullSnowAutoClearing
+                    ? "Car auto-clearing snow layer-by-layer..."
+                    : "Filling full-screen snow first — car waits & clears layer-by-layer";
+                AddText(pad + 8f, 296f, innerW - 16f, 52f, autoNote, GdiColor(168, 216, 255), fontSmall, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
+            else
             {
-                float val = MathF.Round((0.30f + t01 * 4.70f) * 100f) / 100f;
-                world.SetCustomLayerScale(val);
-                settings["layerScale"] = world.CustomLayerScale.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
-                settings["layerWidth"] = world.LayerLevel.ToString();
-            });
+                AddText(pad, 278f, innerW, 14f, "SNOW & WATER LAYER DEPTH", GdiColor(184, 188, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                DrawSegmented(b, pad, 294f, innerW, 27f, "layerw", new[] { "Thin", "Normal", "Thick", "Deep" }, world.LayerLevel, idx =>
+                {
+                    world.SetLayerLevel(idx);
+                    settings["layerWidth"] = idx.ToString();
+                    settings["layerScale"] = world.CustomLayerScale.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+                    FlushSettings();
+                });
+                DrawSlider(b, pad, 325f, innerW, 26f, "sl_layer", "Custom Depth", $"{world.CustomLayerScale:0.00}x",
+                           (world.CustomLayerScale - 0.30f) / 4.70f, t01 =>
+                {
+                    float val = MathF.Round((0.30f + t01 * 4.70f) * 100f) / 100f;
+                    world.SetCustomLayerScale(val);
+                    settings["layerScale"] = world.CustomLayerScale.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+                    settings["layerWidth"] = world.LayerLevel.ToString();
+                });
+            }
 
             AddText(pad, 358f, innerW, 14f, "SPLASH & CURSOR PHYSICS", GdiColor(184, 188, 210), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             DrawSegmented(b, pad, 374f, innerW, 27f, "splash", new[] { "Off", "Low", "Normal", "High" }, world.SplashLevel, idx =>
