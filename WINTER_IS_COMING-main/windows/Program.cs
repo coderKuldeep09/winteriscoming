@@ -150,8 +150,10 @@ sealed class Pile
     public SceneKind AmbKind = SceneKind.Off;
     public const int CarveCell = 4;
     public byte[] CarveMask;
+    private byte[] carveScratch;
     public int CarveW, CarveH;
     public bool HasCarve, CarveDirty;
+    public float CarveHealAcc;
     public float CarveTopY => TopY - CarveH * CarveCell;
     public float VisualAnchorY => HangDown ? MathF.Max(0f, TopY) : TopY;
 
@@ -208,7 +210,7 @@ sealed class Pile
             if (IsGround)
             {
                 Caps[i] = Uncapped
-                    ? MaxH * (0.68f + 0.32f * drift)
+                    ? MaxH * (0.95f + 0.05f * drift)
                     : MaxH * (0.44f + 0.74f * drift);
                 WaterCaps[i] = WaterMaxH;
                 LeafCaps[i] = leafMaxH;
@@ -533,9 +535,10 @@ sealed class Pile
         bool changed = false;
         for (int gx = gx0; gx <= gx1; gx++)
         {
-            if (Occ[gx] || H[gx] <= 0.5f) continue;
-            float snowTopY = TopY - H[gx];
             float cx = MinX + (gx + 0.5f) * CarveCell;
+            int col = Col(cx);
+            if (col < 0 || Occ[col] || H[col] <= 0.5f) continue;
+            float snowTopY = TopY - H[col];
             for (int gy = gy0; gy <= gy1; gy++)
             {
                 float cy = topBase + (gy + 0.5f) * CarveCell;
@@ -555,6 +558,143 @@ sealed class Pile
             }
         }
         if (changed) { HasCarve = true; CarveDirty = true; }
+    }
+
+    public bool HealCarve(float dt, bool activeSnowfall, List<(float x, float y)> crumbles = null)
+    {
+        if (!HasCarve || CarveMask == null || HangDown) return false;
+        CarveHealAcc += dt;
+        const float stepInt = 0.055f;
+        if (CarveHealAcc < stepInt) return false;
+        CarveHealAcc = MathF.Min(CarveHealAcc - stepInt, stepInt);
+
+        int len = CarveW * CarveH;
+        if (len <= 0 || CarveMask.Length < len) { ClearCarveMask(); return false; }
+        if (carveScratch == null || carveScratch.Length < len) carveScratch = new byte[len];
+        Array.Copy(CarveMask, carveScratch, len);
+
+        float topBase = CarveTopY;
+        bool anyVoid = false;
+        bool changed = false;
+
+        for (int gx = 0; gx < CarveW; gx++)
+        {
+            float cx = MinX + (gx + 0.5f) * CarveCell;
+            int col = Col(cx);
+            if (col < 0 || Occ[col] || H[col] <= 1.5f)
+            {
+                for (int gy = 0; gy < CarveH; gy++)
+                {
+                    int idx = gy * CarveW + gx;
+                    if (CarveMask[idx] != 255) { CarveMask[idx] = 255; changed = true; }
+                }
+                continue;
+            }
+
+            int gySnowTop = Math.Clamp((int)MathF.Floor((TopY - H[col] - topBase) / CarveCell), 0, CarveH - 1);
+            for (int gy = 0; gy < gySnowTop; gy++)
+            {
+                int idx = gy * CarveW + gx;
+                if (CarveMask[idx] != 255) { CarveMask[idx] = 255; changed = true; }
+            }
+
+            for (int gy = CarveH - 1; gy >= gySnowTop; gy--)
+            {
+                int idx = gy * CarveW + gx;
+                int cur = carveScratch[idx];
+                if (cur >= 253)
+                {
+                    if (CarveMask[idx] != 255) { CarveMask[idx] = 255; changed = true; }
+                    continue;
+                }
+
+                anyVoid = true;
+                int aboveIdx = gy > gySnowTop ? (gy - 1) * CarveW + gx : -1;
+                int above = aboveIdx >= 0 ? carveScratch[aboveIdx] : 255;
+                int below = gy + 1 < CarveH ? carveScratch[(gy + 1) * CarveW + gx] : 255;
+                int leftIdx = gx > 0 ? gy * CarveW + (gx - 1) : -1;
+                int rightIdx = gx + 1 < CarveW ? gy * CarveW + (gx + 1) : -1;
+                int left = leftIdx >= 0 ? carveScratch[leftIdx] : 255;
+                int right = rightIdx >= 0 ? carveScratch[rightIdx] : 255;
+                int upL = (gx > 0 && gy > gySnowTop) ? carveScratch[(gy - 1) * CarveW + (gx - 1)] : 0;
+                int upR = (gx + 1 < CarveW && gy > gySnowTop) ? carveScratch[(gy - 1) * CarveW + (gx + 1)] : 0;
+
+                float gain = 0f;
+
+                // 1. Gravity collapse: overhanging ceiling snow slowly slumps downward into cavity
+                if (above > cur + 6 && above > 28)
+                {
+                    float pull = MathF.Min(above - cur, 26f) * 0.92f;
+                    gain += pull;
+                    if (aboveIdx >= 0 && CarveMask[aboveIdx] > 0)
+                    {
+                        int take = Math.Min((int)CarveMask[aboveIdx], Math.Max(1, (int)(pull * 0.82f)));
+                        CarveMask[aboveIdx] = (byte)(CarveMask[aboveIdx] - take);
+                        changed = true;
+                    }
+                    if (crumbles != null && crumbles.Count < 3 && above > 180 && cur < 65 && Random.Shared.NextSingle() < 0.035f)
+                    {
+                        crumbles.Add((Math.Clamp(cx, MinX + 2f, MinX + Width - 2f), topBase + (gy + 0.5f) * CarveCell));
+                    }
+                }
+
+                // 2. Side wall creep & diagonal shoulder avalanche inward
+                int maxSide = Math.Max(Math.Max(left, right), (int)(Math.Max(upL, upR) * 0.90f));
+                if (maxSide > cur + 14 && maxSide > 95)
+                {
+                    float sideFlow = MathF.Min((maxSide - cur) * 0.14f, 18f);
+                    gain += sideFlow;
+                    if (left > right && leftIdx >= 0 && CarveMask[leftIdx] > 40)
+                    {
+                        CarveMask[leftIdx] = (byte)Math.Max(0, CarveMask[leftIdx] - (int)(sideFlow * 0.35f));
+                        changed = true;
+                    }
+                    else if (right >= left && rightIdx >= 0 && CarveMask[rightIdx] > 40)
+                    {
+                        CarveMask[rightIdx] = (byte)Math.Max(0, CarveMask[rightIdx] - (int)(sideFlow * 0.35f));
+                        changed = true;
+                    }
+                }
+
+                // 3. Cavity floor settling (faster when snow is actively falling)
+                if (below >= 205)
+                {
+                    gain += activeSnowfall ? 14f : 5f;
+                }
+
+                if (gain > 0.4f)
+                {
+                    int next = Math.Min(255, (int)MathF.Round(CarveMask[idx] + gain));
+                    if (next >= 253) next = 255;
+                    if (next != CarveMask[idx])
+                    {
+                        CarveMask[idx] = (byte)next;
+                        changed = true;
+                    }
+                }
+            }
+
+            // Sink pile crest gently when top-row ceiling snow slumps into void below
+            int topIdx = gySnowTop * CarveW + gx;
+            if (CarveMask[topIdx] < 135 && H[col] > 3f)
+            {
+                float sag = CarveCell * 0.60f;
+                H[col] = MathF.Max(0f, H[col] - sag);
+                if (col > 0 && H[col - 1] > 2f) H[col - 1] = MathF.Max(0f, H[col - 1] - sag * 0.25f);
+                if (col + 1 < Count && H[col + 1] > 2f) H[col + 1] = MathF.Max(0f, H[col + 1] - sag * 0.25f);
+                CarveMask[topIdx] = 255;
+                Dirty = true;
+                changed = true;
+            }
+        }
+
+        if (!anyVoid)
+        {
+            ClearCarveMask();
+            return true;
+        }
+        if (changed) CarveDirty = true;
+        return changed;
     }
 
     public void ResetCarveCol(int c)
@@ -715,7 +855,9 @@ enum BoatKind { Sailboat = 0, PaperBoat = 1, Cruiser = 2, SpeedBoat = 3, PirateS
 
 sealed class WaterBoat
 {
-    public float X, Y, Speed, BobPhase, WakeTimer, FireCooldown, HitTimer, SinkTimer;
+    public float X, Y, Vx, Speed, BobPhase, WindLean, JumpY, JumpVy, WakeTimer, DirTimer, ReverseTimer, PlayCooldown, FireCooldown, HitTimer, SinkTimer;
+    public float Scale = 0.15f;
+    public bool Shrinking;
     public int Dir = 1, Hp = 3;
     public BoatKind Kind = BoatKind.Sailboat;
     public long SurfaceId = -1;
@@ -920,9 +1062,10 @@ sealed class SnowWorld
     public VehicleKind ManualVehicleKind = VehicleKind.Bulldozer;
     public readonly SnowCrane Crane = new();
     public bool BoatsOn = true;
-    public bool BoatBattleOn = true;
+    public bool BoatBattleOn = false;
     public bool PropsInFront = false; // false = behind open windows (default), true = in front of open windows
     public int BoatStyle = -1; // -1 = Mix all boats/ships, 0..4 = specific BoatKind
+    public int BoatCount = 4; // 0..10 boats/ships simulated dynamically across weathers
     public readonly List<WaterBoat> Boats = new();
     public readonly List<BoatShot> BoatShots = new();
     public bool BuddiesWithBoatsOverride = false;
@@ -950,11 +1093,11 @@ sealed class SnowWorld
         }
     }
 
-    public bool WaterBoatsActive => BoatsOn && !PowerSaving && HasWaterLayer;
+    public bool WaterBoatsActive => BoatsOn && !PowerSaving && BoatCount > 0 && HasWaterLayer;
 
     public VehicleKind? AutoVehicleKindForWeather()
     {
-        if (WaterBoatsActive) return null; // Water filled -> boats/ships run on water and auto car steps aside
+        if (WaterBoatsActive && HasWaterLayer) return null; // Water filled -> boats take over & auto car steps aside
         if (HasWeather(SceneKind.Storm)) return VehicleKind.FireTruck;
         if (HasWeather(SceneKind.Snow)) return VehicleKind.Bulldozer;
         if (HasWeather(SceneKind.Leaves)) return VehicleKind.Tractor;
@@ -967,11 +1110,11 @@ sealed class SnowWorld
     public bool EffectiveLightsOn => LightsOn && !PowerSaving;
     public bool EffectiveSkyEffectsOn => SkyEffectsOn && !PowerSaving;
     public bool EffectiveDayTintOn => DayTintOn && !PowerSaving;
-    public bool EffectiveBuddiesOn => BuddiesOn && !PowerSaving && (!WaterBoatsActive || BuddiesWithBoatsOverride);
+    public bool EffectiveBuddiesOn => BuddiesOn && !PowerSaving && (!(WaterBoatsActive && HasWaterLayer) || BuddiesWithBoatsOverride);
 
     public void ToggleBuddiesUser()
     {
-        if (WaterBoatsActive)
+        if (WaterBoatsActive && HasWaterLayer)
         {
             if (EffectiveBuddiesOn)
             {
@@ -1068,7 +1211,7 @@ sealed class SnowWorld
                 IsTaskbar = sp.IsTaskbar,
                 IsGround = true,
                 Uncapped = FullScreenSnowOn,
-                FullScreenMaxH = H * 0.45f
+                FullScreenMaxH = H + 12f
             });
             Grounds[^1].ApplyLayerScale(LayerScale);
         }
@@ -1169,7 +1312,7 @@ sealed class SnowWorld
         {
             Grounds[i].IsGround = true;
             Grounds[i].Uncapped = FullScreenSnowOn;
-            Grounds[i].FullScreenMaxH = H * 0.45f;
+            Grounds[i].FullScreenMaxH = H + 12f;
             Grounds[i].ApplyLayerScale(CustomLayerScale);
         }
         foreach (var p in Piles.Values) p.ApplyLayerScale(CustomLayerScale);
@@ -2601,11 +2744,24 @@ sealed class SnowWorld
         }
         StepFlakes(dt);
         float wNormFlow = StrongWindActive ? CurrentWind / 170f : CurrentWind / 450f;
+        bool activeSnowfall = !PowerSaving && Flakes.Count > 0 && HasWeather(SceneKind.Snow);
+        List<(float x, float y)> carveCrumbs = null;
         int overflowBudget = 3;
         foreach (var kv in Piles)
         {
             var p = kv.Value;
             p.RelaxWater(dt, wNormFlow);
+            if (p.HasCarve)
+            {
+                carveCrumbs ??= new List<(float x, float y)>(4);
+                p.HealCarve(dt, activeSnowfall, carveCrumbs);
+                if (carveCrumbs.Count > 0 && !PowerSaving && Flakes.Count < ParticleCap)
+                {
+                    for (int ci = 0; ci < carveCrumbs.Count; ci++)
+                        SpawnClump(carveCrumbs[ci].x, carveCrumbs[ci].y, Rnd.F(-14f, 14f), Rnd.F(18f, 46f), kv.Key, 0.22f);
+                    carveCrumbs.Clear();
+                }
+            }
             if (!PowerSaving && !p.HangDown && overflowBudget > 0 && p.Count >= 4 && Flakes.Count < ParticleCap)
             {
                 int[] edgeCols = { 0, 1, p.Count - 2, p.Count - 1 };
@@ -2625,7 +2781,22 @@ sealed class SnowWorld
                 }
             }
         }
-        for (int gi = 0; gi < Grounds.Count; gi++) Grounds[gi].RelaxWater(dt, wNormFlow);
+        for (int gi = 0; gi < Grounds.Count; gi++)
+        {
+            var g = Grounds[gi];
+            g.RelaxWater(dt, wNormFlow);
+            if (g.HasCarve)
+            {
+                carveCrumbs ??= new List<(float x, float y)>(4);
+                g.HealCarve(dt, activeSnowfall, carveCrumbs);
+                if (carveCrumbs.Count > 0 && !PowerSaving && Flakes.Count < ParticleCap)
+                {
+                    for (int ci = 0; ci < carveCrumbs.Count; ci++)
+                        SpawnClump(carveCrumbs[ci].x, carveCrumbs[ci].y, Rnd.F(-14f, 14f), Rnd.F(18f, 46f), GroundId, 0.22f);
+                    carveCrumbs.Clear();
+                }
+            }
+        }
         if (dragBall != null) StepDrag(dragBall, dt, mx, my);
         else if (SlingMoving) StepSlingshotMove(mx);
         else if (SlingDragging) StepSlingshotDrag(dt, mx, my);
@@ -3470,7 +3641,7 @@ sealed class SnowWorld
             for (int c = 0; c < g.Count; c++)
             {
                 bool o = false;
-                if (!g.IsTaskbar)
+                if (!FullScreenSnowOn && !g.IsTaskbar)
                 {
                     float x = g.ColX(c), y = g.TopY - 1;
                     foreach (var w in Order) if (w.Contains(x, y)) { o = true; break; }
@@ -3826,6 +3997,7 @@ sealed class SnowWorld
                     if ((f.Clump || isLeaf || isWaterDrop) && w.Id == f.IgnoreId && t < f.IgnoreUntil) continue;
                     int c = pile.Col(f.X);
                     if (c < 0 || pile.Occ[c]) continue;
+                    if (FullScreenSnowOn && pilesSnow && !FullSnowAutoClearing && pile.H[c] >= MathF.Min(pile.Caps[c] * 0.85f, 16f) && Rnd.F(0, 1) < 0.82f) continue;
                     float s = pile.Surface(c);
                     if (prevY <= s && f.Y > s)
                     {
@@ -3850,7 +4022,7 @@ sealed class SnowWorld
                         if (!fg.Occ[c])
                         {
                             hitWaterDepth = fg.W[c];
-                            float fullMul = FullScreenSnowOn ? (FullSnowAutoClearing ? 0.25f : 3.4f) : 1f;
+                            float fullMul = FullScreenSnowOn ? (FullSnowAutoClearing ? 0.25f : 6.5f) : 1f;
                             float gain = (fg.IsTaskbar ? Cfg.TaskbarGain : 1f) * fullMul;
                             if (pilesSnow) fg.Add(c, (f.Clump ? 1.6f : f.Size * 0.12f) * gain);
                             else if (isRain) fg.AddWater(c, (isWaterDrop ? 0.72f : (f.Kind == SceneKind.Storm ? 0.52f : 0.34f)) * gain * MathF.Max(1f, MathF.Sqrt(LayerScale)));
@@ -4930,7 +5102,7 @@ sealed class SnowWorld
                 for (int ci = 0; ci < g.Count; ci++) if (!g.Occ[ci]) { sumH += g.H[ci]; cntH++; }
             }
             float avgH = cntH > 0 ? sumH / cntH : 0f;
-            float triggerH = MathF.Max(110f, H * 0.28f);
+            float triggerH = MathF.Max(220f, H * 0.90f);
             if (!FullSnowAutoClearing)
             {
                 if (avgH >= triggerH)
@@ -5429,53 +5601,104 @@ sealed class SnowWorld
     {
         bool nowBoats = WaterBoatsActive;
         if (nowBoats && !prevWaterBoatsActive)
-            BuddiesWithBoatsOverride = false; // Boats came on -> auto-hide buddies unless user manually re-enables them
+            BuddiesWithBoatsOverride = false; // Water filled -> auto-hide buddies unless user manually re-enables them
         prevWaterBoatsActive = nowBoats;
 
-        if (!nowBoats)
+        if (!BoatBattleOn && BoatShots.Count > 0) BoatShots.Clear();
+
+        // Gather contiguous watery spans on taskbar/ground and visible window tops (boats appear ONLY on water)
+        var spans = new List<(long surfId, Pile pile, float minX, float maxX)>();
+        void CollectWaterSpans(long sid, Pile p)
         {
-            if (Boats.Count > 0) Boats.Clear();
+            if (p.HangDown || p.Count < 16) return;
+            int i = 0;
+            while (i < p.Count)
+            {
+                while (i < p.Count && (p.Occ[i] || p.W[i] < 0.28f)) i++;
+                int c0 = i;
+                while (i < p.Count && !p.Occ[i] && p.W[i] >= 0.28f) i++;
+                int c1 = i - 1;
+                if (c1 - c0 + 1 >= 18)
+                    spans.Add((sid, p, p.ColX(c0) + 16f, p.ColX(c1) - 16f));
+            }
+        }
+        if (nowBoats)
+        {
+            for (int gi = 0; gi < Grounds.Count; gi++) CollectWaterSpans(GroundId, Grounds[gi]);
+            for (int wi = 0; wi < Order.Count; wi++)
+                if (Piles.TryGetValue(Order[wi].Id, out var wp)) CollectWaterSpans(Order[wi].Id, wp);
+        }
+
+        int desired = (nowBoats && spans.Count > 0) ? Math.Clamp(BoatCount, 0, 10) : 0;
+        if (Boats.Count == 0 && desired == 0)
+        {
             if (BoatShots.Count > 0) BoatShots.Clear();
             return;
         }
 
-        // Gather all contiguous watery spans on taskbar/ground and window tops
-        var spans = new List<(long surfId, Pile pile, float minX, float maxX)>();
-        void CollectWaterSpans(long sid, Pile p)
+        // If desired count dropped or water dried/toggled off, shrink excess boats smoothly instead of popping out
+        int liveCount = 0;
+        for (int i = 0; i < Boats.Count; i++)
         {
-            if (p.HangDown || p.Count < 14) return;
-            int i = 0;
-            while (i < p.Count)
+            var bt = Boats[i];
+            if (desired == 0) { bt.Shrinking = true; continue; }
+            if (nowBoats && spans.Count > 0 && liveCount < desired && bt.SinkTimer <= 0f)
             {
-                while (i < p.Count && (p.Occ[i] || p.W[i] < 0.30f)) i++;
-                int c0 = i;
-                while (i < p.Count && !p.Occ[i] && p.W[i] >= 0.30f) i++;
-                int c1 = i - 1;
-                if (c1 - c0 + 1 >= 18)
-                    spans.Add((sid, p, p.ColX(c0) + 12f, p.ColX(c1) - 12f));
+                // Keep active (or revive mid-shrink if rain returned!)
+                bt.Shrinking = false;
+                liveCount++;
+            }
+            else
+            {
+                bt.Shrinking = true;
             }
         }
-        for (int gi = 0; gi < Grounds.Count; gi++) CollectWaterSpans(GroundId, Grounds[gi]);
-        for (int wi = 0; wi < Order.Count; wi++)
-            if (Piles.TryGetValue(Order[wi].Id, out var wp)) CollectWaterSpans(Order[wi].Id, wp);
 
-        if (spans.Count == 0) { Boats.Clear(); BoatShots.Clear(); return; }
+        float wind = CurrentWind;
+        bool windMode = HasWeather(SceneKind.Wind);
+        bool stormMode = HasWeather(SceneKind.Storm);
+        bool snowMode = HasWeather(SceneKind.Snow);
+        bool rainMode = HasWeather(SceneKind.Rain);
+        bool leafMode = HasWeather(SceneKind.Leaves) || HasWeather(SceneKind.Blossoms);
+        bool auroraMode = HasWeather(SceneKind.Aurora) || HasWeather(SceneKind.Stars);
+        bool bubbleMode = HasWeather(SceneKind.Bubbles);
+        bool fireflyMode = HasWeather(SceneKind.Fireflies);
+        bool partyMode = HasWeather(SceneKind.Confetti) || HasWeather(SceneKind.Fireworks);
+        bool sunMode = HasWeather(SceneKind.Sun);
 
-        int desired = Math.Clamp(spans.Count + 2, 2, 5);
-        while (Boats.Count > desired) Boats.RemoveAt(Boats.Count - 1);
+        float speedEnv = stormMode ? 1.28f : (windMode ? 1.18f : (snowMode ? 0.92f : (sunMode ? 0.78f : 1.0f)));
+        float bobEnv = stormMode ? 2.1f : (windMode ? 1.55f : (sunMode ? 0.70f : 1.0f));
 
-        // Update existing boats & sinking animations
+        // Update existing boats (including smooth shrink-out when water clears/evaporates)
         for (int i = Boats.Count - 1; i >= 0; i--)
         {
             var bt = Boats[i];
             if (bt.HitTimer > 0f) bt.HitTimer = MathF.Max(0f, bt.HitTimer - dt);
+            if (bt.PlayCooldown > 0f) bt.PlayCooldown = MathF.Max(0f, bt.PlayCooldown - dt);
             if (bt.SinkTimer > 0f)
             {
                 bt.SinkTimer -= dt;
                 bt.BobPhase += dt * 7f;
+                bt.Scale = MathF.Max(0f, bt.Scale - dt * 0.65f);
                 if (Rnd.F(0, 1) < dt * 7f)
                     SpawnSplash(bt.X + Rnd.F(-8f, 8f), bt.Y - 2f, 0.88f, 0.96f, 1.0f, 2, 11f, addRipple: true, waterSplash: true);
-                if (bt.SinkTimer <= 0f) { Boats.RemoveAt(i); continue; }
+                if (bt.SinkTimer <= 0f || bt.Scale <= 0.04f) { Boats.RemoveAt(i); continue; }
+                continue;
+            }
+
+            if (bt.Shrinking)
+            {
+                bt.Vx *= MathF.Max(0f, 1f - dt * 4.2f);
+                bt.X += bt.Vx * dt;
+                bt.BobPhase += dt * 2.6f;
+                bt.Scale -= dt * 1.45f;
+                if (TryGetSurface(bt.SurfaceId, out var spShrink, out _, bt.X))
+                {
+                    int colS = Math.Clamp(spShrink.Col(bt.X), 0, spShrink.Count - 1);
+                    float whS = spShrink.W[colS];
+                    bt.Y = spShrink.TopY + spShrink.CornerDropAt(bt.X) - MathF.Max(0.25f, whS);
+                }
+                if (bt.Scale <= 0.04f) { Boats.RemoveAt(i); continue; }
                 continue;
             }
 
@@ -5490,35 +5713,91 @@ sealed class SnowWorld
                 for (int si = 0; si < spans.Count; si++)
                     if (spans[si].surfId == bt.SurfaceId) { matchIdx = si; break; }
             }
-            if (matchIdx < 0) { Boats.RemoveAt(i); continue; }
+            if (matchIdx < 0) { bt.Shrinking = true; continue; }
 
             var target = spans[matchIdx];
-            if (target.maxX <= target.minX + 6f) { Boats.RemoveAt(i); continue; }
+            if (target.maxX <= target.minX + 6f) { bt.Shrinking = true; continue; }
             if (BoatStyle >= 0 && BoatStyle <= 4) bt.Kind = (BoatKind)BoatStyle;
 
-            bt.X += bt.Dir * bt.Speed * dt;
-            if (bt.X <= target.minX) { bt.X = target.minX; bt.Dir = 1; }
-            else if (bt.X >= target.maxX) { bt.X = target.maxX; bt.Dir = -1; }
+            bt.Scale = MathF.Min(1f, bt.Scale + dt * 2.6f);
+
+            // Back-and-forth tacking & playful reverse rocking ("aage piche bhi move kre")
+            bt.DirTimer -= dt;
+            if (bt.DirTimer <= 0f)
+            {
+                bt.DirTimer = Rnd.F(2.4f, 6.2f);
+                if (Rnd.F(0, 1) < 0.36f)
+                    bt.ReverseTimer = Rnd.F(0.65f, 1.45f);
+                else if (MathF.Abs(wind) < 55f || Rnd.F(0, 1) < 0.48f)
+                    bt.Dir = -bt.Dir;
+                else
+                    bt.Dir = wind >= 0f ? 1 : -1;
+            }
+            if (bt.ReverseTimer > 0f) bt.ReverseTimer = MathF.Max(0f, bt.ReverseTimer - dt);
+
+            float windCatch = (bt.Kind is BoatKind.Sailboat or BoatKind.PaperBoat or BoatKind.PirateShip) ? 0.30f : 0.14f;
+            float windPush = wind * windCatch;
+            float thrustDir = bt.ReverseTimer > 0f ? -bt.Dir * 0.65f : bt.Dir;
+            float surge = 0.85f + 0.24f * MathF.Sin(Time * 1.4f + bt.BobPhase * 0.5f);
+            float targetVx = thrustDir * bt.Speed * speedEnv * surge + windPush;
+            bt.Vx = Lerp(bt.Vx, targetVx, MathF.Min(1f, dt * 3.8f));
+            bt.X += bt.Vx * dt;
+
+            if (bt.X <= target.minX) { bt.X = target.minX; bt.Dir = 1; bt.ReverseTimer = 0f; bt.Vx = MathF.Abs(bt.Vx) * 0.45f; bt.DirTimer = Rnd.F(2.5f, 5.5f); }
+            else if (bt.X >= target.maxX) { bt.X = target.maxX; bt.Dir = -1; bt.ReverseTimer = 0f; bt.Vx = -MathF.Abs(bt.Vx) * 0.45f; bt.DirTimer = Rnd.F(2.5f, 5.5f); }
 
             int col = Math.Clamp(target.pile.Col(bt.X), 0, target.pile.Count - 1);
             float wh = target.pile.W[col];
-            float amp = Math.Clamp((wh - 0.55f) / 3.4f, 0f, 1f);
-            float wave = (MathF.Sin(bt.X * 0.024f - Time * 2.8f) * 0.18f + MathF.Sin(bt.X * 0.050f + Time * 4.0f) * 0.08f) * amp;
-            bt.Y = target.pile.TopY + target.pile.CornerDropAt(bt.X) - MathF.Max(0.35f, wh + wave);
-            bt.BobPhase += dt * (bt.Kind == BoatKind.SpeedBoat ? 5.2f : 3.4f);
-
-            bt.WakeTimer -= dt;
-            if (bt.WakeTimer <= 0f)
+            float amp = Math.Clamp((wh - 0.35f) / 3.2f, 0.25f, 1f);
+            float wave = (MathF.Sin(bt.X * 0.024f - Time * 2.8f) * 0.22f + MathF.Sin(bt.X * 0.050f + Time * 4.0f) * 0.10f) * amp * bobEnv;
+            if (bt.JumpY > 0f || bt.JumpVy != 0f)
             {
-                bt.WakeTimer = bt.Kind == BoatKind.SpeedBoat ? 0.22f : 0.36f;
+                bt.JumpVy += Cfg.Gravity * 0.45f * dt;
+                bt.JumpY -= bt.JumpVy * dt;
+                if (bt.JumpY <= 0f) { bt.JumpY = 0f; bt.JumpVy = 0f; }
+            }
+            bt.Y = target.pile.TopY + target.pile.CornerDropAt(bt.X) - MathF.Max(0.35f, wh + wave) - bt.JumpY;
+            bt.BobPhase += dt * (bt.Kind == BoatKind.SpeedBoat ? 5.2f : 3.4f) * MathF.Sqrt(bobEnv);
+            bt.WindLean = Lerp(bt.WindLean, Math.Clamp(wind / 260f, -0.22f, 0.22f), MathF.Min(1f, dt * 5f));
+
+            // Weather-matched wake trails behind each boat while sailing on water
+            bt.WakeTimer -= dt;
+            if (bt.WakeTimer <= 0f && MathF.Abs(bt.Vx) > 6f && bt.Scale > 0.45f)
+            {
+                int wakeDir = bt.Vx >= 0f ? 1 : -1;
+                float wakeX = bt.X - wakeDir * 15f * bt.Scale;
+                bt.WakeTimer = bt.Kind == BoatKind.SpeedBoat ? 0.20f : 0.34f;
                 if (Ripples.Count < 140)
-                    Ripples.Add(new SplashRipple { X = bt.X - bt.Dir * 15f, Y = bt.Y + 0.5f, Age = 0f, MaxAge = 0.55f, MaxR = 9f, R = 0.88f, G = 0.96f, B = 1.0f });
-                if (bt.Kind == BoatKind.Cruiser && Flakes.Count < ParticleCap)
+                    Ripples.Add(new SplashRipple { X = wakeX, Y = bt.Y + 0.5f, Age = 0f, MaxAge = 0.55f, MaxR = stormMode ? 12f : 9f, R = 0.88f, G = 0.96f, B = 1.0f });
+                if (snowMode && Flakes.Count < ParticleCap)
+                    SpawnSplash(wakeX, bt.Y - 1f, 0.95f, 0.98f, 1.0f, 2, 12f, addRipple: false, waterSplash: false);
+                else if (leafMode && Flakes.Count < ParticleCap)
+                    SpawnSweptLeaf(wakeX, bt.Y - 2f, -wakeDir * Rnd.F(18f, 45f) + wind * 0.25f, -Rnd.F(28f, 58f), HasWeather(SceneKind.Blossoms), bt.SurfaceId);
+                else if (bubbleMode && Flakes.Count < ParticleCap)
+                {
+                    var bf = Obtain();
+                    bf.Clump = false; bf.IsTrail = true; bf.IsSplash = false; bf.IsRocket = false; bf.IsSpark = false;
+                    bf.Resting = false; bf.RestSurfaceId = -1; bf.InFront = false; bf.Layer = 2; bf.Kind = SceneKind.Bubbles;
+                    bf.Size = Rnd.F(2.8f, 5.2f); bf.Alpha = 0.82f;
+                    bf.R = 0.72f; bf.G = 0.94f; bf.B = 1.0f;
+                    bf.X = bt.Kind == BoatKind.Cruiser ? bt.X - bt.Dir * 4f : wakeX;
+                    bf.Y = bt.Kind == BoatKind.Cruiser ? bt.Y - 18f : bt.Y - 3f;
+                    bf.Vx = -wakeDir * Rnd.F(8f, 22f) + wind * 0.15f; bf.Vy = -Rnd.F(22f, 46f);
+                    bf.Life = Rnd.F(0.65f, 1.25f); bf.MaxLife = bf.Life;
+                }
+                else if (auroraMode && Flakes.Count < ParticleCap)
+                    SpawnSplash(wakeX, bt.Y - 1f, 0.28f, 0.96f, 0.78f, 2, 10f, addRipple: false, waterSplash: false);
+                else if (fireflyMode && Flakes.Count < ParticleCap)
+                    SpawnSplash(bt.X + Rnd.F(-8f, 8f), bt.Y - 8f, 0.82f, 0.98f, 0.26f, 2, 9f, addRipple: false, waterSplash: false);
+                else if (partyMode && Flakes.Count < ParticleCap)
+                    SpawnSplash(wakeX, bt.Y - 4f, Rnd.F(0.35f, 1f), Rnd.F(0.45f, 1f), Rnd.F(0.35f, 1f), 3, 14f, addRipple: false, waterSplash: false);
+                else if (windMode && Flakes.Count < ParticleCap)
+                    SpawnSplash(wakeX, bt.Y - 3f, 0.86f, 0.94f, 1.0f, 2, 12f, addRipple: false, waterSplash: false);
+                else if (bt.Kind == BoatKind.Cruiser && Flakes.Count < ParticleCap)
                     SpawnSplash(bt.X - bt.Dir * 4f, bt.Y - 19f, 0.94f, 0.97f, 1.0f, 1, 5f, addRipple: false);
             }
 
-            // Pirate & ship naval combat: fire cannonballs at rival boats!
-            if (BoatBattleOn)
+            if (BoatBattleOn && bt.Scale > 0.7f)
             {
                 bt.FireCooldown -= dt;
                 if (bt.FireCooldown <= 0f && BoatShots.Count < 24)
@@ -5529,7 +5808,7 @@ sealed class SnowWorld
                     for (int ri = 0; ri < Boats.Count; ri++)
                     {
                         var o = Boats[ri];
-                        if (o == bt || o.SinkTimer > 0f) continue;
+                        if (o == bt || o.Shrinking || o.SinkTimer > 0f) continue;
                         float dx = MathF.Abs(o.X - bt.X), dy = MathF.Abs(o.Y - bt.Y);
                         if (dx < 26f || dy > 180f) continue;
                         float score = dx + (o.SurfaceId == bt.SurfaceId ? 0f : 90f);
@@ -5541,7 +5820,7 @@ sealed class SnowWorld
                         bt.Dir = aimDir;
                         float distX = MathF.Abs(rival.X - bt.X);
                         float flight = Math.Clamp(distX / 210f, 0.34f, 1.15f);
-                        float leadX = rival.X + rival.Dir * rival.Speed * flight * 0.42f;
+                        float leadX = rival.X + rival.Vx * flight * 0.42f;
                         float startX = bt.X + aimDir * 12f, startY = bt.Y - 9f;
                         float vx = (leadX - startX) / flight;
                         float gCannon = Cfg.Gravity * 0.55f;
@@ -5564,27 +5843,49 @@ sealed class SnowWorld
             }
         }
 
-        // Broadside close-range ship collision & bounce
-        if (BoatBattleOn)
+        // Playful multi-boat tag / back-and-forth bounce / splash interaction (or cannon damage if BoatBattleOn)
+        for (int i = 0; i < Boats.Count; i++)
         {
-            for (int i = 0; i < Boats.Count; i++)
+            var a = Boats[i];
+            if (a.Shrinking || a.SinkTimer > 0f) continue;
+            for (int j = i + 1; j < Boats.Count; j++)
             {
-                var a = Boats[i];
-                if (a.SinkTimer > 0f) continue;
-                for (int j = i + 1; j < Boats.Count; j++)
+                var b = Boats[j];
+                if (b.Shrinking || b.SinkTimer > 0f || a.SurfaceId != b.SurfaceId) continue;
+                float sep = MathF.Abs(a.X - b.X);
+                if (sep < 34f && a.PlayCooldown <= 0f && b.PlayCooldown <= 0f)
                 {
-                    var b = Boats[j];
-                    if (b.SinkTimer > 0f || a.SurfaceId != b.SurfaceId) continue;
-                    if (MathF.Abs(a.X - b.X) < 28f && (a.HitTimer <= 0.05f || b.HitTimer <= 0.05f))
+                    int pushDir = a.X <= b.X ? -1 : 1;
+                    a.PlayCooldown = b.PlayCooldown = 0.75f;
+                    if (BoatBattleOn)
                     {
-                        a.Dir = a.X <= b.X ? -1 : 1;
-                        b.Dir = -a.Dir;
-                        a.X += a.Dir * 8f;
-                        b.X += b.Dir * 8f;
+                        a.Dir = pushDir; b.Dir = -pushDir;
+                        a.X += a.Dir * 8f; b.X += b.Dir * 8f;
                         a.HitTimer = b.HitTimer = 0.42f;
                         if (Rnd.F(0, 1) < 0.5f) { if (--a.Hp <= 0) a.SinkTimer = 1.45f; }
                         else { if (--b.Hp <= 0) b.SinkTimer = 1.45f; }
                         SpawnSplash((a.X + b.X) * 0.5f, a.Y - 6f, 1.0f, 0.72f, 0.24f, 6, 18f, addRipple: true, waterSplash: true);
+                    }
+                    else
+                    {
+                        if (Rnd.F(0, 1) < 0.55f)
+                        {
+                            a.ReverseTimer = Rnd.F(0.6f, 1.2f);
+                            b.Dir = -pushDir;
+                            b.JumpVy = -Rnd.F(28f, 46f);
+                        }
+                        else
+                        {
+                            a.Dir = pushDir;
+                            b.Dir = -pushDir;
+                            a.Vx = pushDir * a.Speed * 1.25f;
+                            b.Vx = -pushDir * b.Speed * 1.25f;
+                            a.JumpVy = -Rnd.F(24f, 40f);
+                        }
+                        (float sr, float sg, float sb) = snowMode ? (0.95f, 0.98f, 1.0f)
+                            : (partyMode ? (1.0f, 0.78f, 0.34f)
+                            : (auroraMode ? (0.36f, 0.98f, 0.82f) : (0.86f, 0.96f, 1.0f)));
+                        SpawnSplash((a.X + b.X) * 0.5f, a.Y - 4f, sr, sg, sb, 4, 14f, addRipple: true, waterSplash: true);
                     }
                 }
             }
@@ -5604,7 +5905,7 @@ sealed class SnowWorld
                 for (int bi = 0; bi < Boats.Count; bi++)
                 {
                     var bt = Boats[bi];
-                    if (bt == sh.Owner || bt.SinkTimer > 0f) continue;
+                    if (bt == sh.Owner || bt.Shrinking || bt.SinkTimer > 0f) continue;
                     if (MathF.Abs(sh.X - bt.X) <= 18f && MathF.Abs(sh.Y - (bt.Y - 7f)) <= 13f)
                     {
                         hit = true;
@@ -5629,47 +5930,57 @@ sealed class SnowWorld
             else BoatShots[i] = sh;
         }
 
-        // Spawn missing boats: keep >= 2 on primary widest watery span so battles happen naturally!
-        int widestIdx = 0;
-        float widestW = 0f;
-        for (int si = 0; si < spans.Count; si++)
+        // Auto-spawn boats on watery surfaces up to BoatCount (only while WaterBoatsActive)
+        if (desired > 0)
         {
-            float wSpan = spans[si].maxX - spans[si].minX;
-            if (wSpan > widestW) { widestW = wSpan; widestIdx = si; }
-        }
-        int spawnTry = 0;
-        while (Boats.Count < desired && spawnTry < desired * 2)
-        {
-            var sp = (Boats.Count < 2 && widestW >= 95f) ? spans[widestIdx] : spans[spawnTry % spans.Count];
-            spawnTry++;
-            if (sp.maxX <= sp.minX + 18f) continue;
-            float frac = (Boats.Count % 2 == 0) ? Rnd.F(0.16f, 0.36f) : Rnd.F(0.64f, 0.84f);
-            float bx = Math.Clamp(sp.minX + (sp.maxX - sp.minX) * frac, sp.minX, sp.maxX);
-            BoatKind kind = (BoatStyle >= 0 && BoatStyle <= 4)
-                ? (BoatKind)BoatStyle
-                : (Boats.Count == 0 ? BoatKind.PirateShip : (BoatKind)((Boats.Count + spawnTry) % 5));
-            float spd = kind switch
+            int widestIdx = 0;
+            float widestW = 0f;
+            for (int si = 0; si < spans.Count; si++)
             {
-                BoatKind.SpeedBoat => Rnd.F(54f, 70f),
-                BoatKind.Sailboat => Rnd.F(30f, 42f),
-                BoatKind.PaperBoat => Rnd.F(24f, 34f),
-                BoatKind.PirateShip => Rnd.F(28f, 38f),
-                _ => Rnd.F(32f, 44f),
-            };
-            int col = Math.Clamp(sp.pile.Col(bx), 0, sp.pile.Count - 1);
-            Boats.Add(new WaterBoat
+                float wSpan = spans[si].maxX - spans[si].minX;
+                if (wSpan > widestW) { widestW = wSpan; widestIdx = si; }
+            }
+            int activeNonShrink = 0;
+            for (int bi = 0; bi < Boats.Count; bi++) if (!Boats[bi].Shrinking && Boats[bi].SinkTimer <= 0f) activeNonShrink++;
+            int spawnTry = 0;
+            while (activeNonShrink < desired && spawnTry < desired * 3)
             {
-                X = bx,
-                Y = sp.pile.TopY + sp.pile.CornerDropAt(bx) - MathF.Max(0.4f, sp.pile.W[col]),
-                Dir = (Boats.Count & 1) == 0 ? 1 : -1,
-                Speed = spd,
-                Kind = kind,
-                SurfaceId = sp.surfId,
-                BobPhase = Rnd.F(0f, 6.28f),
-                WakeTimer = Rnd.F(0.05f, 0.30f),
-                FireCooldown = Rnd.F(0.8f, 2.1f),
-                Hp = kind == BoatKind.PirateShip ? 4 : 3,
-            });
+                var sp = (activeNonShrink < 2 && widestW >= 95f) ? spans[widestIdx] : spans[spawnTry % spans.Count];
+                spawnTry++;
+                if (sp.maxX <= sp.minX + 18f) continue;
+                float frac = Rnd.F(0.14f, 0.86f);
+                float bx = Math.Clamp(sp.minX + (sp.maxX - sp.minX) * frac, sp.minX, sp.maxX);
+                BoatKind kind = (BoatStyle >= 0 && BoatStyle <= 4)
+                    ? (BoatKind)BoatStyle
+                    : (BoatKind)((activeNonShrink + spawnTry) % 5);
+                float spd = kind switch
+                {
+                    BoatKind.SpeedBoat => Rnd.F(54f, 70f),
+                    BoatKind.Sailboat => Rnd.F(30f, 42f),
+                    BoatKind.PaperBoat => Rnd.F(24f, 34f),
+                    BoatKind.PirateShip => Rnd.F(28f, 38f),
+                    _ => Rnd.F(32f, 44f),
+                };
+                int initDir = MathF.Abs(wind) > 40f ? (wind >= 0 ? 1 : -1) : ((activeNonShrink & 1) == 0 ? 1 : -1);
+                int col = Math.Clamp(sp.pile.Col(bx), 0, sp.pile.Count - 1);
+                Boats.Add(new WaterBoat
+                {
+                    X = bx,
+                    Y = sp.pile.TopY + sp.pile.CornerDropAt(bx) - MathF.Max(0.4f, sp.pile.W[col]),
+                    Dir = initDir,
+                    Vx = initDir * spd * 0.6f,
+                    Speed = spd,
+                    Scale = 0.15f,
+                    Kind = kind,
+                    SurfaceId = sp.surfId,
+                    BobPhase = Rnd.F(0f, 6.28f),
+                    DirTimer = Rnd.F(2.2f, 5.8f),
+                    WakeTimer = Rnd.F(0.05f, 0.30f),
+                    FireCooldown = Rnd.F(0.8f, 2.1f),
+                    Hp = kind == BoatKind.PirateShip ? 4 : 3,
+                });
+                activeNonShrink++;
+            }
         }
     }
 
@@ -7370,7 +7681,8 @@ unsafe static class Render
         if (w.EffectiveToyBallOn) DrawToyBall(buf, bw, bh, w, s);
         if (!w.PropsInFront)
         {
-            if (w.WaterBoatsActive) { DrawBoats(buf, bw, bh, w, s, groundPass: true); DrawBoatShots(buf, bw, bh, w, s, groundPass: true); }
+            if (w.Boats.Count > 0) DrawBoats(buf, bw, bh, w, s, groundPass: true);
+            if (w.BoatShots.Count > 0) DrawBoatShots(buf, bw, bh, w, s, groundPass: true);
             if (w.EffectiveCraneOn && w.Crane.State != CraneState.Dragging && (w.Crane.SurfaceId == SnowWorld.GroundId || w.Crane.SurfaceId == -1 || w.Crane.State == CraneState.Falling))
                 Crane(buf, bw, bh, w, s);
             if (w.EffectiveBuddiesOn)
@@ -7401,11 +7713,8 @@ unsafe static class Render
         drawOrder.Sort((a, b) => b.Y.CompareTo(a.Y));
         foreach (var b in drawOrder) Ball(buf, bw, bh, b, s, w.PowerSaving, false);
         foreach (var b in w.Balls) if (b.Dragging) Ball(buf, bw, bh, b, s, w.PowerSaving, b.Decor == 0 && snapTgt != null);
-        if (w.WaterBoatsActive)
-        {
-            DrawBoats(buf, bw, bh, w, s, groundPass: false);
-            DrawBoatShots(buf, bw, bh, w, s, groundPass: false);
-        }
+        if (w.Boats.Count > 0) DrawBoats(buf, bw, bh, w, s, groundPass: false);
+        if (w.BoatShots.Count > 0) DrawBoatShots(buf, bw, bh, w, s, groundPass: false);
         if (w.EffectiveCraneOn && (w.PropsInFront || w.Crane.State == CraneState.Dragging || (w.Crane.SurfaceId != SnowWorld.GroundId && w.Crane.SurfaceId != -1 && w.Crane.State == CraneState.Patrol)))
             Crane(buf, bw, bh, w, s);
         if (w.EffectiveBuddiesOn)
@@ -8523,78 +8832,84 @@ unsafe static class Render
             if (!w.PropsInFront && bt.SurfaceId != SnowWorld.GroundId)
                 for (int oi = 0; oi < w.Order.Count; oi++) if (w.Order[oi].Id == bt.SurfaceId) { orderIdx = oi; break; }
             bool clipped = orderIdx > 0 && BeginPropClip(buf, w.Order, orderIdx, bt.X, bt.Y - 10f, 24f, s);
+            float bScale = Math.Clamp(bt.Scale, 0.02f, 1f);
+            float bs = s * bScale;
             float cx = bt.X * s;
-            float bobY = MathF.Sin(bt.BobPhase) * 1.1f * s;
-            float sinkY = bt.SinkTimer > 0f ? (1.45f - bt.SinkTimer) * 10.5f * s : 0f;
+            float bobY = MathF.Sin(bt.BobPhase) * 1.1f * bs;
+            float sinkY = bt.SinkTimer > 0f ? (1.45f - bt.SinkTimer) * 10.5f * bs : 0f;
             float cy = bt.Y * s + bobY + sinkY;
             int d = bt.Dir;
+            int windDir = w.CurrentWind >= 0f ? 1 : -1;
             float hitShake = bt.HitTimer > 0f ? MathF.Sin(bt.HitTimer * 38f) * 0.16f : 0f;
-            float tilt = MathF.Cos(bt.BobPhase) * 0.05f * d + hitShake + (bt.SinkTimer > 0f ? 0.26f * d : 0f);
+            float tilt = MathF.Cos(bt.BobPhase) * 0.05f * d + bt.WindLean * 0.35f + hitShake + (bt.SinkTimer > 0f ? 0.26f * d : 0f);
+            bool nightGlow = w.HasWeather(SceneKind.Stars) || w.HasWeather(SceneKind.Aurora) || w.HasWeather(SceneKind.Fireflies) || w.HasWeather(SceneKind.Storm);
+            bool snowyHull = w.HasWeather(SceneKind.Snow);
+            bool auroraWake = w.HasWeather(SceneKind.Aurora);
+            bool goldenSun = w.HasWeather(SceneKind.Sun);
 
-            // Subtle waterline wake foam directly under the hull
-            RoundRect(buf, bw, bh, cx, cy + 1.5f * s, 16f * s, 1.4f * s, 1.2f * s, 0, cx, cy, 0.86f, 0.96f, 1.0f, 0.55f);
+            // Dynamic weather-matched wake & waterline foam directly under the hull
+            (float wr, float wg, float wb, float wa) = snowyHull ? (0.96f, 0.98f, 1.0f, 0.72f)
+                : (auroraWake ? (0.28f, 0.94f, 0.76f, 0.52f)
+                : (goldenSun ? (1.0f, 0.90f, 0.58f, 0.45f) : (0.86f, 0.96f, 1.0f, 0.55f)));
+            RoundRect(buf, bw, bh, cx, cy + 1.5f * bs, 16f * bs, 1.4f * bs, 1.2f * bs, 0, cx, cy, wr, wg, wb, wa * bScale);
+            if (!w.PowerSaving && (nightGlow || auroraWake))
+                Glow(buf, bw, bh, cx, cy - 6f * bs, 15f * bs, (auroraWake ? 0.22f : 0.16f) * bScale, auroraWake ? 0.28f : 1.0f, auroraWake ? 0.92f : 0.84f, auroraWake ? 0.80f : 0.42f);
             if (bt.HitTimer > 0.2f && !w.PowerSaving)
-                Glow(buf, bw, bh, cx, cy - 8f * s, 18f * s, 0.45f, 1.0f, 0.58f, 0.18f);
+                Glow(buf, bw, bh, cx, cy - 8f * bs, 18f * bs, 0.45f * bScale, 1.0f, 0.58f, 0.18f);
 
             switch (bt.Kind)
             {
                 case BoatKind.PaperBoat:
                 {
-                    // Crisp white-and-sky-blue folded origami paper boat
-                    Triangle(buf, bw, bh, cx - 15f * s, cy - 3.5f * s, cx + 15f * s, cy - 3.5f * s, cx + d * 9f * s, cy + 1.2f * s, 0.94f, 0.97f, 1.0f, 0.96f);
-                    Triangle(buf, bw, bh, cx - 15f * s, cy - 3.5f * s, cx + d * 9f * s, cy + 1.2f * s, cx - d * 9f * s, cy + 1.2f * s, 0.82f, 0.91f, 0.99f, 0.96f);
-                    Triangle(buf, bw, bh, cx - 6.5f * s, cy - 3.5f * s, cx + 6.5f * s, cy - 3.5f * s, cx, cy - 13.5f * s, 0.99f, 0.99f, 1.0f, 0.98f);
-                    Line(buf, bw, bh, cx - 14f * s, cy - 3.5f * s, cx + 14f * s, cy - 3.5f * s, 1.0f * s, 0.64f, 0.82f, 0.96f, 0.78f);
+                    Triangle(buf, bw, bh, cx - 15f * bs, cy - 3.5f * bs, cx + 15f * bs, cy - 3.5f * bs, cx + d * 9f * bs, cy + 1.2f * bs, 0.94f, 0.97f, 1.0f, 0.96f * bScale);
+                    Triangle(buf, bw, bh, cx - 15f * bs, cy - 3.5f * bs, cx + d * 9f * bs, cy + 1.2f * bs, cx - d * 9f * bs, cy + 1.2f * bs, 0.82f, 0.91f, 0.99f, 0.96f * bScale);
+                    Triangle(buf, bw, bh, cx - 6.5f * bs, cy - 3.5f * bs, cx + 6.5f * bs, cy - 3.5f * bs, cx, cy - 13.5f * bs, 0.99f, 0.99f, 1.0f, 0.98f * bScale);
+                    Line(buf, bw, bh, cx - 14f * bs, cy - 3.5f * bs, cx + 14f * bs, cy - 3.5f * bs, MathF.Max(0.4f, 1.0f * bs), 0.64f, 0.82f, 0.96f, 0.78f * bScale);
                     break;
                 }
                 case BoatKind.Cruiser:
                 {
-                    // Red/white steamship cruiser with cabin portholes & smokestack
-                    Triangle(buf, bw, bh, cx - 18f * s, cy - 4.5f * s, cx + 19f * s, cy - 4.5f * s, cx + d * 14f * s, cy + 1.5f * s, 0.86f, 0.22f, 0.24f);
-                    Triangle(buf, bw, bh, cx - 18f * s, cy - 4.5f * s, cx + d * 14f * s, cy + 1.5f * s, cx - d * 14f * s, cy + 1.5f * s, 0.74f, 0.16f, 0.18f);
-                    RoundRect(buf, bw, bh, cx - d * 1f * s, cy - 6.5f * s, 14f * s, 2.5f * s, 1.2f * s, tilt, cx, cy, 0.96f, 0.97f, 0.99f);
-                    RoundRect(buf, bw, bh, cx - d * 1.5f * s, cy - 11.2f * s, 8.5f * s, 3.0f * s, 1.4f * s, tilt, cx, cy, 0.94f, 0.96f, 1.0f);
-                    // Smokestack funnel
-                    RoundRect(buf, bw, bh, cx - d * 4f * s, cy - 16.2f * s, 2.2f * s, 3.2f * s, 0.6f * s, tilt, cx, cy, 0.22f, 0.24f, 0.28f);
-                    RoundRect(buf, bw, bh, cx - d * 4f * s, cy - 16.5f * s, 2.3f * s, 0.9f * s, 0.3f * s, tilt, cx, cy, 0.92f, 0.24f, 0.24f);
-                    // Warm lit portholes
+                    Triangle(buf, bw, bh, cx - 18f * bs, cy - 4.5f * bs, cx + 19f * bs, cy - 4.5f * bs, cx + d * 14f * bs, cy + 1.5f * bs, 0.86f, 0.22f, 0.24f, bScale);
+                    Triangle(buf, bw, bh, cx - 18f * bs, cy - 4.5f * bs, cx + d * 14f * bs, cy + 1.5f * bs, cx - d * 14f * bs, cy + 1.5f * bs, 0.74f, 0.16f, 0.18f, bScale);
+                    RoundRect(buf, bw, bh, cx - d * 1f * bs, cy - 6.5f * bs, 14f * bs, 2.5f * bs, 1.2f * bs, tilt, cx, cy, 0.96f, 0.97f, 0.99f, bScale);
+                    RoundRect(buf, bw, bh, cx - d * 1.5f * bs, cy - 11.2f * bs, 8.5f * bs, 3.0f * bs, 1.4f * bs, tilt, cx, cy, 0.94f, 0.96f, 1.0f, bScale);
+                    RoundRect(buf, bw, bh, cx - d * 4f * bs, cy - 16.2f * bs, 2.2f * bs, 3.2f * bs, 0.6f * bs, tilt, cx, cy, 0.22f, 0.24f, 0.28f, bScale);
+                    RoundRect(buf, bw, bh, cx - d * 4f * bs, cy - 16.5f * bs, 2.3f * bs, 0.9f * bs, 0.3f * bs, tilt, cx, cy, 0.92f, 0.24f, 0.24f, bScale);
                     for (int pk = -1; pk <= 1; pk++)
-                        Circle(buf, bw, bh, cx + pk * 4.2f * s - d * 1.5f * s, cy - 11.2f * s, 1.2f * s, 1.0f, 0.90f, 0.42f);
+                        Circle(buf, bw, bh, cx + pk * 4.2f * bs - d * 1.5f * bs, cy - 11.2f * bs, 1.2f * bs, 1.0f, 0.90f, 0.42f, bScale);
                     break;
                 }
                 case BoatKind.SpeedBoat:
                 {
-                    // Sleek cyan & orange racing speedboat
-                    Triangle(buf, bw, bh, cx - d * 17f * s, cy - 4.0f * s, cx + d * 20f * s, cy - 5.0f * s, cx + d * 12f * s, cy + 1.2f * s, 0.08f, 0.72f, 0.88f);
-                    Triangle(buf, bw, bh, cx - d * 17f * s, cy - 4.0f * s, cx + d * 12f * s, cy + 1.2f * s, cx - d * 14f * s, cy + 1.2f * s, 0.06f, 0.54f, 0.72f);
-                    Line(buf, bw, bh, cx - d * 13f * s, cy - 2.4f * s, cx + d * 15f * s, cy - 3.2f * s, 1.6f * s, 0.98f, 0.54f, 0.16f);
-                    Triangle(buf, bw, bh, cx - d * 5f * s, cy - 4.4f * s, cx + d * 6f * s, cy - 4.6f * s, cx - d * 2f * s, cy - 9.2f * s, 0.18f, 0.28f, 0.44f);
-                    Circle(buf, bw, bh, cx + d * 18.5f * s, cy - 4.8f * s, 1.3f * s, 1.0f, 0.96f, 0.76f);
+                    Triangle(buf, bw, bh, cx - d * 17f * bs, cy - 4.0f * bs, cx + d * 20f * bs, cy - 5.0f * bs, cx + d * 12f * bs, cy + 1.2f * bs, 0.08f, 0.72f, 0.88f, bScale);
+                    Triangle(buf, bw, bh, cx - d * 17f * bs, cy - 4.0f * bs, cx + d * 12f * bs, cy + 1.2f * bs, cx - d * 14f * bs, cy + 1.2f * bs, 0.06f, 0.54f, 0.72f, bScale);
+                    Line(buf, bw, bh, cx - d * 13f * bs, cy - 2.4f * bs, cx + d * 15f * bs, cy - 3.2f * bs, MathF.Max(0.4f, 1.6f * bs), 0.98f, 0.54f, 0.16f, bScale);
+                    Triangle(buf, bw, bh, cx - d * 5f * bs, cy - 4.4f * bs, cx + d * 6f * bs, cy - 4.6f * bs, cx - d * 2f * bs, cy - 9.2f * bs, 0.18f, 0.28f, 0.44f, bScale);
+                    Circle(buf, bw, bh, cx + d * 18.5f * bs, cy - 4.8f * bs, 1.3f * bs, 1.0f, 0.96f, 0.76f, bScale);
                     break;
                 }
                 case BoatKind.PirateShip:
                 {
-                    // Tall wooden ship with crimson square sail & stern lantern
-                    Triangle(buf, bw, bh, cx - d * 17f * s, cy - 5.5f * s, cx + d * 18f * s, cy - 6.0f * s, cx + d * 13f * s, cy + 1.5f * s, 0.46f, 0.26f, 0.14f);
-                    Triangle(buf, bw, bh, cx - d * 17f * s, cy - 5.5f * s, cx + d * 13f * s, cy + 1.5f * s, cx - d * 13f * s, cy + 1.5f * s, 0.36f, 0.20f, 0.10f);
-                    Line(buf, bw, bh, cx, cy - 4.5f * s, cx, cy - 23f * s, 2.0f * s, 0.32f, 0.18f, 0.09f);
-                    RoundRect(buf, bw, bh, cx + d * 1.5f * s, cy - 14.5f * s, 6.8f * s, 5.2f * s, 1.4f * s, 0, cx, cy, 0.76f, 0.16f, 0.20f);
-                    Line(buf, bw, bh, cx - d * 1f * s, cy - 14.5f * s, cx + d * 4f * s, cy - 14.5f * s, 1.5f * s, 0.96f, 0.84f, 0.36f);
-                    if (!w.PowerSaving) Glow(buf, bw, bh, cx - d * 15f * s, cy - 8f * s, 5.5f * s, 0.50f, 1.0f, 0.80f, 0.32f);
-                    Circle(buf, bw, bh, cx - d * 15f * s, cy - 8f * s, 1.5f * s, 1.0f, 0.90f, 0.45f);
-                    Line(buf, bw, bh, cx + d * 8f * s, cy - 5.5f * s, cx + d * 14f * s, cy - 6.8f * s, 2.0f * s, 0.18f, 0.20f, 0.24f);
+                    Triangle(buf, bw, bh, cx - d * 17f * bs, cy - 5.5f * bs, cx + d * 18f * bs, cy - 6.0f * bs, cx + d * 13f * bs, cy + 1.5f * bs, 0.46f, 0.26f, 0.14f, bScale);
+                    Triangle(buf, bw, bh, cx - d * 17f * bs, cy - 5.5f * bs, cx + d * 13f * bs, cy + 1.5f * bs, cx - d * 13f * bs, cy + 1.5f * bs, 0.36f, 0.20f, 0.10f, bScale);
+                    Line(buf, bw, bh, cx, cy - 4.5f * bs, cx, cy - 23f * bs, MathF.Max(0.4f, 2.0f * bs), 0.32f, 0.18f, 0.09f, bScale);
+                    RoundRect(buf, bw, bh, cx + d * 1.5f * bs, cy - 14.5f * bs, 6.8f * bs, 5.2f * bs, 1.4f * bs, 0, cx, cy, 0.76f, 0.16f, 0.20f, bScale);
+                    Line(buf, bw, bh, cx - d * 1f * bs, cy - 14.5f * bs, cx + d * 4f * bs, cy - 14.5f * bs, MathF.Max(0.4f, 1.5f * bs), 0.96f, 0.84f, 0.36f, bScale);
+                    if (!w.PowerSaving) Glow(buf, bw, bh, cx - d * 15f * bs, cy - 8f * bs, 5.5f * bs, 0.50f * bScale, 1.0f, 0.80f, 0.32f);
+                    Circle(buf, bw, bh, cx - d * 15f * bs, cy - 8f * bs, 1.5f * bs, 1.0f, 0.90f, 0.45f, bScale);
+                    Line(buf, bw, bh, cx + d * 8f * bs, cy - 5.5f * bs, cx + d * 14f * bs, cy - 6.8f * bs, MathF.Max(0.4f, 2.0f * bs), 0.18f, 0.20f, 0.24f, bScale);
                     break;
                 }
                 default: // BoatKind.Sailboat
                 {
-                    // Warm mahogany sailboat with crisp twin white triangular sails + red pennant
-                    Triangle(buf, bw, bh, cx - 15f * s, cy - 4.0f * s, cx + 16f * s, cy - 4.0f * s, cx + d * 11f * s, cy + 1.2f * s, 0.62f, 0.36f, 0.18f);
-                    Triangle(buf, bw, bh, cx - 15f * s, cy - 4.0f * s, cx + d * 11f * s, cy + 1.2f * s, cx - d * 11f * s, cy + 1.2f * s, 0.48f, 0.27f, 0.13f);
-                    Line(buf, bw, bh, cx - 14f * s, cy - 4.2f * s, cx + 15f * s, cy - 4.2f * s, 1.4f * s, 0.96f, 0.97f, 0.99f);
-                    Line(buf, bw, bh, cx, cy - 4.0f * s, cx, cy - 23.0f * s, 1.8f * s, 0.40f, 0.24f, 0.12f);
-                    Triangle(buf, bw, bh, cx + d * 0.8f * s, cy - 5.2f * s, cx + d * 12.0f * s, cy - 5.8f * s, cx + d * 0.8f * s, cy - 21.0f * s, 0.99f, 0.99f, 1.0f, 0.96f);
-                    Triangle(buf, bw, bh, cx - d * 1.0f * s, cy - 5.8f * s, cx - d * 9.5f * s, cy - 5.5f * s, cx - d * 1.0f * s, cy - 18.0f * s, 0.92f, 0.96f, 1.0f, 0.94f);
-                    Triangle(buf, bw, bh, cx, cy - 23.0f * s, cx, cy - 20.5f * s, cx - d * 5.2f * s, cy - 21.8f * s, 0.94f, 0.24f, 0.28f);
+                    Triangle(buf, bw, bh, cx - 15f * bs, cy - 4.0f * bs, cx + 16f * bs, cy - 4.0f * bs, cx + d * 11f * bs, cy + 1.2f * bs, 0.62f, 0.36f, 0.18f, bScale);
+                    Triangle(buf, bw, bh, cx - 15f * bs, cy - 4.0f * bs, cx + d * 11f * bs, cy + 1.2f * bs, cx - d * 11f * bs, cy + 1.2f * bs, 0.48f, 0.27f, 0.13f, bScale);
+                    Line(buf, bw, bh, cx - 14f * bs, cy - 4.2f * bs, cx + 15f * bs, cy - 4.2f * bs, MathF.Max(0.4f, 1.4f * bs), 0.96f, 0.97f, 0.99f, bScale);
+                    Line(buf, bw, bh, cx, cy - 4.0f * bs, cx, cy - 23.0f * bs, MathF.Max(0.4f, 1.8f * bs), 0.40f, 0.24f, 0.12f, bScale);
+                    float windBillow = bt.WindLean * 20f;
+                    Triangle(buf, bw, bh, cx + d * 0.8f * bs, cy - 5.2f * bs, cx + (d * 12.0f + windBillow) * bs, cy - 5.8f * bs, cx + (d * 0.8f + windBillow * 0.5f) * bs, cy - 21.0f * bs, snowyHull ? 0.94f : 0.99f, snowyHull ? 0.97f : 0.99f, 1.0f, 0.96f * bScale);
+                    Triangle(buf, bw, bh, cx - d * 1.0f * bs, cy - 5.8f * bs, cx - (d * 9.5f - windBillow * 0.8f) * bs, cy - 5.5f * bs, cx - (d * 1.0f - windBillow * 0.4f) * bs, cy - 18.0f * bs, 0.92f, 0.96f, 1.0f, 0.94f * bScale);
+                    Triangle(buf, bw, bh, cx, cy - 23.0f * bs, cx, cy - 20.5f * bs, cx + windDir * 6.0f * bs, cy - 21.8f * bs, 0.94f, 0.24f, 0.28f, bScale);
                     break;
                 }
             }
@@ -9722,7 +10037,7 @@ static unsafe partial class Program
         powerSaverManual = Setting("powerSaver");
         autoPowerSaverOn = SettingDefaultTrue("autoPowerSaver");
         powerSaverThreshold = Math.Clamp(SettingInt("powerSaverPct", 30), 10, 80);
-        for (int wi = 0; wi < wpVariants.Length; wi++) wpVariants[wi] = Math.Clamp(SettingInt($"wpVar_{wi}", 0), 0, WallpapersPerScene - 1);
+        for (int wi = 0; wi < wpVariants.Length; wi++) wpVariants[wi] = Math.Clamp(SettingInt($"wpVar_{wi}", 0), 0, Math.Max(0, WallpaperCountForScene((SceneKind)wi) - 1));
         if (multiMonitorOn) ApplyOverlayBounds(resizeWorld: false);
         UpdateTimerResolution();
         InitWallpaperState();
@@ -9766,8 +10081,10 @@ static unsafe partial class Program
             LayerBrushOn = Setting("layerBrush"),
             SnowballsOn = SettingDefaultTrue("snowballs"),
             BoatsOn = SettingDefaultTrue("boatsOn"),
+            BoatBattleOn = Setting("boatBattle"),
             PropsInFront = Setting("propsInFront"),
             BoatStyle = Math.Clamp(SettingInt("boatStyle", -1), -1, 4),
+            BoatCount = Math.Clamp(SettingInt("boatCount", 4), 0, 10),
             WindowShakeOn = SettingDefaultTrue("winShake"),
             MouseTrailMode = Math.Clamp(savedTrail, 0, 3),
             SplashLevel = Math.Clamp(savedSplash, 0, 3),
@@ -10463,11 +10780,32 @@ static unsafe partial class Program
         return null;
     }
 
+    static readonly int[] wpCounts = new int[16];
+    static int WallpaperCountForScene(SceneKind eff)
+    {
+        int si = (int)eff;
+        if (si < 0 || si >= wpCounts.Length) return WallpapersPerScene;
+        if (wpCounts[si] > 0) return wpCounts[si];
+        string baseName = WallpaperBaseName(eff);
+        if (baseName == null) return 0;
+        int cnt = 0;
+        for (int i = 1; i <= WallpapersPerScene; i++)
+        {
+            string f = i == 1 ? baseName + ".jpg" : $"{baseName}_{i}.jpg";
+            if (ResolveWallpaperFile(baseName, f) != null) cnt = i;
+            else break;
+        }
+        if (cnt <= 0) cnt = WallpapersPerScene;
+        wpCounts[si] = cnt;
+        return cnt;
+    }
+
     static string ResolveWallpaperPath(SceneKind eff)
     {
         string baseName = WallpaperBaseName(eff);
         if (baseName == null) return null;
-        int idx = Math.Clamp(wpVariants[(int)eff], 0, WallpapersPerScene - 1);
+        int cnt = WallpaperCountForScene(eff);
+        int idx = Math.Clamp(wpVariants[(int)eff], 0, cnt - 1);
         if (idx > 0)
         {
             string vPath = ResolveWallpaperFile(baseName, $"{baseName}_{idx + 1}.jpg");
@@ -10480,7 +10818,8 @@ static unsafe partial class Program
     {
         var eff = world.WallpaperScene;
         if (WallpaperBaseName(eff) == null) return;
-        int idx = (wpVariants[(int)eff] + delta + WallpapersPerScene) % WallpapersPerScene;
+        int cnt = WallpaperCountForScene(eff);
+        int idx = (wpVariants[(int)eff] + delta + cnt) % cnt;
         wpVariants[(int)eff] = idx;
         SaveSettingRaw($"wpVar_{(int)eff}", idx.ToString());
         if (!sceneWallpaperOn) { sceneWallpaperOn = true; SaveSetting("sceneWallpaper", true); }
@@ -10542,7 +10881,8 @@ static unsafe partial class Program
     static void SyncSceneWallpaper(bool force = false)
     {
         var eff = world.WallpaperScene;
-        int curVar = (int)eff >= 0 && (int)eff < wpVariants.Length ? wpVariants[(int)eff] : 0;
+        int cnt = eff != SceneKind.Off ? Math.Max(1, WallpaperCountForScene(eff)) : 1;
+        int curVar = (int)eff >= 0 && (int)eff < wpVariants.Length ? Math.Clamp(wpVariants[(int)eff], 0, cnt - 1) : 0;
         if (!force && eff == lastWallpaperScene && curVar == lastWallpaperVar) return;
         lastWallpaperScene = eff;
         lastWallpaperVar = curVar;
@@ -10681,6 +11021,8 @@ static unsafe partial class Program
         settings["sweepSplash"] = world.SplashLevel.ToString();
         settings["snowCrane"] = world.CraneOn ? "1" : "0";
         settings["boatsOn"] = world.BoatsOn ? "1" : "0";
+        settings["boatBattle"] = world.BoatBattleOn ? "1" : "0";
+        settings["boatCount"] = world.BoatCount.ToString();
         settings["propsInFront"] = world.PropsInFront ? "1" : "0";
         settings["boatStyle"] = world.BoatStyle.ToString();
         settings["vehicleAuto"] = world.VehicleAuto ? "1" : "0";

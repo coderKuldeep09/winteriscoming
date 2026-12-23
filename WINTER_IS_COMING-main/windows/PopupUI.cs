@@ -1075,7 +1075,8 @@ static unsafe partial class Program
 
             var effSc = world.WallpaperScene;
             bool hasWp = WallpaperBaseName(effSc) != null;
-            int curWp = hasWp ? wpVariants[(int)effSc] + 1 : 0;
+            int wpTotal = hasWp ? WallpaperCountForScene(effSc) : 0;
+            int curWp = hasWp ? Math.Clamp(wpVariants[(int)effSc], 0, Math.Max(0, wpTotal - 1)) + 1 : 0;
             float wpTogW = 96f, wpNavW = innerW - wpTogW - 28f, btnSq = 38f;
             DrawCard(b, pad + 10f, 397f, btnSq, 31f, 8, false, "wp_prev");
             AddText(pad + 10f, 397f, btnSq, 31f, "<", GdiColor(238, 240, 250), fontSemi);
@@ -1084,7 +1085,7 @@ static unsafe partial class Program
             float wpMidX = pad + 10f + btnSq + 6f, wpMidW = wpNavW - btnSq * 2f - 12f;
             DrawCard(b, wpMidX, 397f, wpMidW, 31f, 8, sceneWallpaperOn && hasWp, "wp_next_lbl");
             AddText(wpMidX, 397f, wpMidW, 31f,
-                    hasWp ? (world.MixMode ? $"WP ({effSc})  {curWp} / {WallpapersPerScene}" : $"Wallpaper  {curWp} / {WallpapersPerScene}  (Next)") : "No Wallpaper (Off)",
+                    hasWp ? (world.MixMode ? $"WP ({effSc})  {curWp} / {wpTotal}" : $"Wallpaper  {curWp} / {wpTotal}  (Next)") : "No Wallpaper (Off)",
                     sceneWallpaperOn && hasWp ? GdiColor(255, 255, 255) : GdiColor(186, 190, 210), fontSmall);
             if (hasWp) popHits.Add((wpMidX, 397f, wpMidW, 31f, "wp_next_lbl", () => CycleWallpaper(1)));
 
@@ -1304,31 +1305,31 @@ static unsafe partial class Program
         }
         else if (activeTab == 3) // Vehicles & Boats
         {
-            DrawPanel(b, pad, 88f, innerW, 118f, 13f);
+            DrawPanel(b, pad, 88f, innerW, 152f, 13f);
             float mw4 = (innerW - 38f) / 4f;
-            DrawMiniToggle(b, pad + 10f, 97f, mw4, 32f, "veh_on", "Snow Car", world.CraneOn, () =>
+            DrawMiniToggle(b, pad + 10f, 96f, mw4, 30f, "veh_on", "Snow Car", world.CraneOn, () =>
             {
                 world.SetCraneEnabled(!world.CraneOn);
                 SaveSetting("snowCrane", world.CraneOn);
             });
-            DrawMiniToggle(b, pad + 16f + mw4, 97f, mw4, 32f, "boat_on", "Water Boats", world.BoatsOn, () =>
+            DrawMiniToggle(b, pad + 16f + mw4, 96f, mw4, 30f, "boat_on", "Water Boats", world.BoatsOn, () =>
             {
                 world.BoatsOn = !world.BoatsOn;
-                if (!world.BoatsOn) { world.Boats.Clear(); world.BoatShots.Clear(); }
+                if (world.BoatsOn && world.BoatCount == 0) { world.BoatCount = 3; SaveSettingRaw("boatCount", "3"); }
                 SaveSetting("boatsOn", world.BoatsOn);
             });
-            DrawMiniToggle(b, pad + 22f + mw4 * 2f, 97f, mw4, 32f, "bud_v_on", "Buddies", world.EffectiveBuddiesOn, () =>
+            DrawMiniToggle(b, pad + 22f + mw4 * 2f, 96f, mw4, 30f, "bud_v_on", "Buddies", world.EffectiveBuddiesOn, () =>
             {
                 world.ToggleBuddiesUser();
                 SaveSetting("buddiesOn", world.BuddiesOn);
             });
-            DrawMiniToggle(b, pad + 28f + mw4 * 3f, 97f, mw4, 32f, "ramp_on", "Ramp Jump", world.RampJumpOn, () =>
+            DrawMiniToggle(b, pad + 28f + mw4 * 3f, 96f, mw4, 30f, "ramp_on", "Ramp Jump", world.RampJumpOn, () =>
             {
                 world.RampJumpOn = !world.RampJumpOn;
                 SaveSetting("rampJump", world.RampJumpOn);
             });
 
-            DrawSegmented(b, pad + 10f, 135f, innerW - 20f, 30f, "veh_auto", new[] { "Auto (Water=Boats, Snow=Car)", "Manual Car On" }, world.VehicleAuto ? 0 : 1, idx =>
+            DrawSegmented(b, pad + 10f, 131f, innerW - 20f, 28f, "veh_auto", new[] { "Auto (Water=Boats, Snow=Car)", "Manual Car On" }, world.VehicleAuto ? 0 : 1, idx =>
             {
                 world.VehicleAuto = idx == 0;
                 SaveSetting("vehicleAuto", world.VehicleAuto);
@@ -1336,7 +1337,7 @@ static unsafe partial class Program
                 if (!world.VehicleAuto) world.Crane.Kind = world.ManualVehicleKind;
             });
 
-            DrawSegmented(b, pad + 10f, 170f, innerW - 20f, 28f, "boat_kind",
+            DrawSegmented(b, pad + 10f, 164f, innerW - 20f, 27f, "boat_kind",
                           new[] { "All Ships", "Sail", "Paper", "Cruise", "Speed", "Pirate" }, world.BoatStyle + 1, idx =>
             {
                 world.BoatStyle = idx - 1;
@@ -1344,14 +1345,44 @@ static unsafe partial class Program
                 SaveSettingRaw("boatStyle", world.BoatStyle.ToString());
             });
 
-            DrawPanel(b, pad, 212f, innerW, 250f, 13f);
+            // Boat Count + Playful / Battle mode bar
+            float bcW = innerW - 140f;
+            DrawCard(b, pad + 10f, 197f, bcW, 33f, 8, false, "boat_cnt_box");
+            AddText(pad + 18f, 197f, 102f, 33f, $"Boats:  {world.BoatCount} / 10", GdiColor(238, 240, 252), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            (string lbl, int val, float bwBtn)[] boatBtns = { ("-", -1, 28f), ("+", -2, 28f), ("1", 1, 26f), ("3", 3, 26f), ("5", 5, 26f), ("8", 8, 26f), ("10", 10, 30f) };
+            float bbx = pad + 10f + bcW - 8f;
+            for (int i = boatBtns.Length - 1; i >= 0; i--)
+            {
+                var (lbl, val, bwBtn) = boatBtns[i];
+                bbx -= bwBtn;
+                bool act = val >= 0 && world.BoatCount == val;
+                string cid = $"btc_{i}";
+                DrawCard(b, bbx, 201f, bwBtn, 25f, 6, act, cid);
+                AddText(bbx, 201f, bwBtn, 25f, lbl, act ? GdiColor(255, 255, 255) : GdiColor(220, 224, 238), fontSmall);
+                popHits.Add((bbx, 201f, bwBtn, 25f, cid, () =>
+                {
+                    world.BoatCount = val == -1 ? Math.Max(0, world.BoatCount - 1)
+                                    : (val == -2 ? Math.Min(10, world.BoatCount + 1) : val);
+                    SaveSettingRaw("boatCount", world.BoatCount.ToString());
+                    if (world.BoatCount > 0 && !world.BoatsOn) { world.BoatsOn = true; SaveSetting("boatsOn", true); }
+                }));
+                bbx -= 4f;
+            }
+            DrawMiniToggle(b, pad + 16f + bcW, 197f, innerW - 26f - bcW, 33f, "boat_war", "Pirate War", world.BoatBattleOn, () =>
+            {
+                world.BoatBattleOn = !world.BoatBattleOn;
+                if (!world.BoatBattleOn) world.BoatShots.Clear();
+                SaveSetting("boatBattle", world.BoatBattleOn);
+            });
+
+            DrawPanel(b, pad, 246f, innerW, 234f, 13f);
             var autoVeh = world.AutoVehicleKindForWeather();
             string vehHeader = !world.CraneOn ? "CHOOSE CAR (CAR MANUALLY OFF)"
                 : (world.VehicleAuto
-                    ? (world.WaterBoatsActive ? "WATER FILLED: BOATS ACTIVE (CAR AUTO-PARKED)"
+                    ? (world.WaterBoatsActive && world.HasWaterLayer ? "WATER FILLED: BOATS ACTIVE (CAR AUTO-PARKED)"
                         : (autoVeh.HasValue ? $"AUTO CAR ACTIVE: {autoVeh.Value} (TAP TO PICK MANUAL)" : "CAR AUTO-PARKED (CALM WEATHER)"))
                     : "MANUAL CAR ACTIVE (RUNS EVEN WITH BOATS)");
-            AddText(pad + 12f, 219f, innerW - 24f, 15f, vehHeader, GdiColor(178, 186, 214), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            AddText(pad + 12f, 252f, innerW - 24f, 15f, vehHeader, GdiColor(178, 186, 214), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
             (VehicleKind kind, string label, (float r, float g, float bl) col)[] vehs =
             {
@@ -1365,17 +1396,17 @@ static unsafe partial class Program
                 (VehicleKind.CyberTruck, "Cybertruck", (0.74f, 0.78f, 0.85f)),
                 (VehicleKind.FormulaCar, "F1 Racer", (0.06f, 0.74f, 0.88f)),
             };
-            float vgapX = 8f, vgapY = 6f, vw = (innerW - 20f - vgapX * 2f) / 3f, vh = 66f;
+            float vgapX = 8f, vgapY = 6f, vw = (innerW - 20f - vgapX * 2f) / 3f, vh = 61f;
             for (int i = 0; i < vehs.Length; i++)
             {
                 int row = i / 3, col = i % 3;
-                float x = pad + 10f + col * (vw + vgapX), y = 239f + row * (vh + vgapY);
+                float x = pad + 10f + col * (vw + vgapX), y = 272f + row * (vh + vgapY);
                 var (vk, nm, cc) = vehs[i];
                 bool act = world.EffectiveCraneOn && world.Crane.Kind == vk;
                 string id = $"veh_{i}";
                 DrawCard(b, x, y, vw, vh, 10, act, id);
 
-                float mx = (x + vw * 0.5f) * scale, my = (y + 23f) * scale;
+                float mx = (x + vw * 0.5f) * scale, my = (y + 21f) * scale;
                 float bodyR = vk == VehicleKind.PoliceCar ? 0.14f : cc.r;
                 float bodyG = vk == VehicleKind.PoliceCar ? 0.16f : cc.g;
                 float bodyB = vk == VehicleKind.PoliceCar ? 0.22f : cc.bl;
@@ -1397,7 +1428,7 @@ static unsafe partial class Program
                 Render.Circle(b, popW, popH, mx - 7.4f * scale, my + 5.2f * scale, 3.1f * scale, 0.12f, 0.13f, 0.16f);
                 Render.Circle(b, popW, popH, mx + 7.4f * scale, my + 5.2f * scale, 3.1f * scale, 0.12f, 0.13f, 0.16f);
 
-                AddText(x, y + 38f, vw, 22f, nm, act ? GdiColor(255, 255, 255) : GdiColor(218, 222, 236), fontSmall);
+                AddText(x, y + 36f, vw, 20f, nm, act ? GdiColor(255, 255, 255) : GdiColor(218, 222, 236), fontSmall);
                 popHits.Add((x, y, vw, vh, id, () =>
                 {
                     world.VehicleAuto = false;
@@ -1409,9 +1440,9 @@ static unsafe partial class Program
                 }));
             }
 
-            DrawCard(b, pad, 469f, innerW, 34f, 10, false, "drop_v");
-            AddText(pad, 469f, innerW, 34f, "Re-drop Vehicle & Refresh Water Boats", GdiColor(246, 248, 255), fontSemi);
-            popHits.Add((pad, 469f, innerW, 34f, "drop_v", () =>
+            DrawCard(b, pad, 485f, innerW, 31f, 10, false, "drop_v");
+            AddText(pad, 485f, innerW, 31f, "Re-drop Vehicle & Refresh Fleet", GdiColor(246, 248, 255), fontSemi);
+            popHits.Add((pad, 485f, innerW, 31f, "drop_v", () =>
             {
                 if (!world.CraneOn) { world.SetCraneEnabled(true); SaveSetting("snowCrane", true); }
                 world.Crane.SurfaceId = -1;
@@ -1419,14 +1450,14 @@ static unsafe partial class Program
                 world.Boats.Clear();
             }));
 
-            DrawPanel(b, pad, 510f, innerW, 92f, 12f);
-            AddText(pad + 12f, 516f, innerW - 24f, 15f, "WINDOW DEPTH (CARS, BOATS & BUDDIES)", GdiColor(178, 186, 214), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            DrawSegmented(b, pad + 10f, 534f, innerW - 20f, 30f, "prop_depth_v", new[] { "Behind Windows (Default)", "In Front of Windows" }, world.PropsInFront ? 1 : 0, idx =>
+            DrawPanel(b, pad, 522f, innerW, 86f, 12f);
+            AddText(pad + 12f, 528f, innerW - 24f, 15f, "WINDOW DEPTH (CARS, BOATS & BUDDIES)", GdiColor(178, 186, 214), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawSegmented(b, pad + 10f, 546f, innerW - 20f, 29f, "prop_depth_v", new[] { "Behind Windows (Default)", "In Front of Windows" }, world.PropsInFront ? 1 : 0, idx =>
             {
                 world.PropsInFront = idx == 1;
                 SaveSetting("propsInFront", world.PropsInFront);
             });
-            AddText(pad + 10f, 569f, innerW - 20f, 26f,
+            AddText(pad + 10f, 579f, innerW - 20f, 24f,
                     world.PropsInFront ? "Front Mode: Cars, Boats & Buddies stay visible on top of open windows."
                                        : "Behind Mode: Cars, Boats & Buddies tuck cleanly behind open windows.",
                     GdiColor(174, 182, 206), fontSmall, DT_CENTER);
@@ -1434,7 +1465,7 @@ static unsafe partial class Program
         else if (activeTab == 4) // Buddies
         {
             DrawPanel(b, pad, 88f, innerW, 122f, 13f);
-            string budLbl = world.WaterBoatsActive && world.BuddiesOn && !world.BuddiesWithBoatsOverride
+            string budLbl = world.WaterBoatsActive && world.HasWaterLayer && world.BuddiesOn && !world.BuddiesWithBoatsOverride
                 ? "Weather Companions (Auto-Hidden: Boats On — Tap to Show)"
                 : "Weather Companions (Pick & Drag)";
             DrawToggleRow(b, pad + 10f, 98f, innerW - 20f, 34f, "bud_on", budLbl, world.EffectiveBuddiesOn, null, () =>
