@@ -1139,6 +1139,11 @@ static unsafe partial class Program
                             world.SnowballsOn, 0.44f, 0.80f, 1.0f, "snowman", () =>
             {
                 world.SnowballsOn = !world.SnowballsOn;
+                if (world.SnowballsOn && world.LayerBrushOn)
+                {
+                    world.LayerBrushOn = false;
+                    SaveSetting("layerBrush", false);
+                }
                 SaveSetting("snowballs", world.SnowballsOn);
             });
 
@@ -1377,9 +1382,10 @@ static unsafe partial class Program
 
             DrawPanel(b, pad, 246f, innerW, 234f, 13f);
             var autoVeh = world.AutoVehicleKindForWeather();
+            bool waterTookCar = world.WaterBoatsActive && (world.HasWeather(SceneKind.Rain) || world.HasWeather(SceneKind.Storm) || !world.HasWeather(SceneKind.Snow));
             string vehHeader = !world.CraneOn ? "CHOOSE CAR (CAR MANUALLY OFF)"
                 : (world.VehicleAuto
-                    ? (world.WaterBoatsActive && world.HasWaterLayer ? "WATER FILLED: BOATS ACTIVE (CAR AUTO-PARKED)"
+                    ? (waterTookCar ? "WATER FILLED: BOATS ACTIVE (CAR AUTO-PARKED)"
                         : (autoVeh.HasValue ? $"AUTO CAR ACTIVE: {autoVeh.Value} (TAP TO PICK MANUAL)" : "CAR AUTO-PARKED (CALM WEATHER)"))
                     : "MANUAL CAR ACTIVE (RUNS EVEN WITH BOATS)");
             AddText(pad + 12f, 252f, innerW - 24f, 15f, vehHeader, GdiColor(178, 186, 214), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);

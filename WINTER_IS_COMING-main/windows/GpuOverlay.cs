@@ -792,54 +792,87 @@ unsafe sealed class GpuOverlay : IDisposable
         float xEnd = lxEnd * s;
         int n = c1 - c0 + 1;
         bool curveCorners = !p.IsGround && !hang && p.CornerRadius > 0f;
-        int ptsCount = curveCorners ? (2 * n + 3) : (n + 3);
-        if (!pileBufCache.TryGetValue(ptsCount, out var pts))
+        int topCount = n + 2;
+        if (!pileBufCache.TryGetValue(topCount, out var topPts))
         {
-            pts = new Vector2[ptsCount];
+            topPts = new Vector2[topCount];
             if (pileBufCache.Count > 32) pileBufCache.Clear();
-            pileBufCache[ptsCount] = pts;
+            pileBufCache[topCount] = topPts;
         }
 
         float yBaseStart = curveCorners ? anchorY + p.CornerDropAt(lxStart) * s : anchorY;
         float yBaseEnd = curveCorners ? anchorY + p.CornerDropAt(lxEnd) * s : anchorY;
+        bool smoothSnow = layerKind == 0 && !useWaterWaves && !hang;
 
         float h0 = (curveCorners && c0 == 0) ? 0f : getHeight(c0) * s;
         if (hang) h0 = MathF.Min(h0, maxHang);
         if (useWaterWaves) h0 = WaterWaveOffset(xStart, h0, t, s, hang);
         float maxH = MathF.Max(2f * s, h0);
-        pts[0] = new Vector2(xStart, hang ? yBaseStart + h0 : yBaseStart - h0);
+        topPts[0] = new Vector2(xStart, hang ? yBaseStart + h0 : yBaseStart - h0);
         for (int k = 0; k < n; k++)
         {
             int c = c0 + k;
             float lx = p.ColX(c);
             float x = lx * s;
             float yBase = curveCorners ? anchorY + p.CornerDropAt(lx) * s : anchorY;
-            float h = getHeight(c) * s;
+            float hc = getHeight(c) * s;
+            float h = hc;
+            if (smoothSnow)
+            {
+                float hL = c > c0 ? getHeight(c - 1) * s : (c0 == 0 && curveCorners ? 0f : hc);
+                float hR = c < c1 ? getHeight(c + 1) * s : (c1 == p.Count - 1 && curveCorners ? 0f : hc);
+                h = hL * 0.22f + hc * 0.56f + hR * 0.22f;
+            }
             if (hang) h = MathF.Min(h, maxHang);
             if (useWaterWaves) h = WaterWaveOffset(x, h, t, s, hang);
             if (h > maxH) maxH = h;
-            pts[1 + k] = new Vector2(x, hang ? yBase + h : yBase - h);
+            topPts[1 + k] = new Vector2(x, hang ? yBase + h : yBase - h);
         }
         float hLast = (curveCorners && c1 == p.Count - 1) ? 0f : getHeight(c1) * s;
         if (hang) hLast = MathF.Min(hLast, maxHang);
         if (useWaterWaves) hLast = WaterWaveOffset(xEnd, hLast, t, s, hang);
-        pts[1 + n] = new Vector2(xEnd, hang ? yBaseEnd + hLast : yBaseEnd - hLast);
-        pts[2 + n] = new Vector2(xEnd, yBaseEnd);
-        if (curveCorners)
-        {
-            for (int k = 0; k < n; k++)
-            {
-                int c = c1 - k;
-                float lx = p.ColX(c);
-                pts[3 + n + k] = new Vector2(lx * s, anchorY + p.CornerDropAt(lx) * s);
-            }
-        }
+        topPts[1 + n] = new Vector2(xEnd, hang ? yBaseEnd + hLast : yBaseEnd - hLast);
 
         var pg = d2dFactory.CreatePathGeometry();
         using (var sink = pg.Open())
         {
             sink.BeginFigure(new Vector2(xStart, yBaseStart), FigureBegin.Filled);
-            sink.AddLines(pts);
+            sink.AddLine(topPts[0]);
+            if (topCount >= 3)
+            {
+                for (int m = 1; m < topCount - 1; m++)
+                {
+                    Vector2 mid = new Vector2((topPts[m].X + topPts[m + 1].X) * 0.5f, (topPts[m].Y + topPts[m + 1].Y) * 0.5f);
+                    sink.AddQuadraticBezier(new QuadraticBezierSegment { Point1 = topPts[m], Point2 = mid });
+                }
+            }
+            sink.AddLine(topPts[topCount - 1]);
+            sink.AddLine(new Vector2(xEnd, yBaseEnd));
+            if (curveCorners)
+            {
+                float rLog = p.CornerRadius;
+                float rightEdgeStart = p.MinX + p.Width - rLog;
+                if (lxEnd > rightEdgeStart - 0.1f)
+                {
+                    float arcR0 = MathF.Max(lxStart, rightEdgeStart);
+                    for (int st = 1; st <= 8; st++)
+                    {
+                        float lx = lxEnd + (arcR0 - lxEnd) * (st / 8f);
+                        sink.AddLine(new Vector2(lx * s, anchorY + p.CornerDropAt(lx) * s));
+                    }
+                }
+                float leftEdgeEnd = p.MinX + rLog;
+                if (lxStart < leftEdgeEnd + 0.1f)
+                {
+                    float arcL1 = MathF.Min(lxEnd, leftEdgeEnd);
+                    sink.AddLine(new Vector2(arcL1 * s, anchorY + p.CornerDropAt(arcL1) * s));
+                    for (int st = 1; st <= 8; st++)
+                    {
+                        float lx = arcL1 + (lxStart - arcL1) * (st / 8f);
+                        sink.AddLine(new Vector2(lx * s, anchorY + p.CornerDropAt(lx) * s));
+                    }
+                }
+            }
             sink.EndFigure(FigureEnd.Closed);
             sink.Close();
         }
