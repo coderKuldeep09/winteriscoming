@@ -28,10 +28,14 @@ static unsafe partial class Program
         popDib = CreateDIBSection(popMemDC, ref bmi, 0, out popBits, IntPtr.Zero, 0);
         SelectObject(popMemDC, popDib);
 
-        fontNorm = CreateFontW(-(int)(13.0f * scale), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI");
-        fontSemi = CreateFontW(-(int)(13.4f * scale), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI");
-        fontSmall = CreateFontW(-(int)(11.8f * scale), 0, 0, 0, 500, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI");
-        fontHead = CreateFontW(-(int)(10.8f * scale), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI");
+        if (fontNorm != IntPtr.Zero) DeleteObject(fontNorm);
+        if (fontSemi != IntPtr.Zero) DeleteObject(fontSemi);
+        if (fontSmall != IntPtr.Zero) DeleteObject(fontSmall);
+        if (fontHead != IntPtr.Zero) DeleteObject(fontHead);
+        fontNorm = CreateFontW(-(int)(13.0f * popScale), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI");
+        fontSemi = CreateFontW(-(int)(13.4f * popScale), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI");
+        fontSmall = CreateFontW(-(int)(11.8f * popScale), 0, 0, 0, 500, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI");
+        fontHead = CreateFontW(-(int)(10.8f * popScale), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI");
     }
 
     static void TogglePopup()
@@ -51,7 +55,7 @@ static unsafe partial class Program
 
     static void OnPopupMouseMove(int px, int py)
     {
-        float lx = px / scale, ly = py / scale;
+        float lx = px / popScale, ly = py / popScale;
         if (activeSlider != null)
         {
             for (int i = 0; i < popSliders.Count; i++)
@@ -92,7 +96,7 @@ static unsafe partial class Program
 
     static void OnPopupClick(int px, int py)
     {
-        float lx = px / scale, ly = py / scale;
+        float lx = px / popScale, ly = py / popScale;
         for (int i = popSliders.Count - 1; i >= 0; i--)
         {
             var sl = popSliders[i];
@@ -126,24 +130,24 @@ static unsafe partial class Program
     {
         var rc = new RECT
         {
-            Left = (int)MathF.Round(x * scale), Top = (int)MathF.Round(y * scale),
-            Right = (int)MathF.Round((x + w) * scale), Bottom = (int)MathF.Round((y + h) * scale)
+            Left = (int)MathF.Round(x * popScale), Top = (int)MathF.Round(y * popScale),
+            Right = (int)MathF.Round((x + w) * popScale), Bottom = (int)MathF.Round((y + h) * popScale)
         };
         popTexts.Add((rc, text, gdiCol, font, fmt | 0x800u)); // always DT_NOPREFIX so '&' prints cleanly
     }
 
     static void DrawPanel(uint* b, float x, float y, float w, float h, float rad = 13f)
     {
-        float cx = (x + w * 0.5f) * scale, cy = (y + h * 0.5f) * scale;
-        float hw = w * 0.5f * scale, hh = h * 0.5f * scale, rr = rad * scale;
+        float cx = (x + w * 0.5f) * popScale, cy = (y + h * 0.5f) * popScale;
+        float hw = w * 0.5f * popScale, hh = h * 0.5f * popScale, rr = rad * popScale;
         Render.RoundRect(b, popW, popH, cx, cy, hw, hh, rr, 0, cx, cy, 1f, 1f, 1f, 0.085f);
-        Render.RoundRect(b, popW, popH, cx, cy, hw - 1.0f * scale, hh - 1.0f * scale, MathF.Max(1f, rr - 1.0f * scale),
+        Render.RoundRect(b, popW, popH, cx, cy, hw - 1.0f * popScale, hh - 1.0f * popScale, MathF.Max(1f, rr - 1.0f * popScale),
                          0, cx, cy, 0.055f, 0.065f, 0.105f, 0.80f);
     }
 
     static void DrawMiniToyIcon(uint* b, string iconKey, float cx, float cy, bool on, float acR, float acG, float acB)
     {
-        float x = cx * scale, y = cy * scale, sc = scale;
+        float x = cx * popScale, y = cy * popScale, sc = popScale;
         float br = on ? acR : 0.62f, bg = on ? acG : 0.66f, bb = on ? acB : 0.78f;
         switch (iconKey)
         {
@@ -237,12 +241,12 @@ static unsafe partial class Program
                                 bool on, float acR, float acG, float acB, string iconKey, Action onClick, bool compact = false)
     {
         bool hov = hoverId == id;
-        float cx = (x + w * 0.5f) * scale, cy = (y + h * 0.5f) * scale;
-        float hw = w * 0.5f * scale, hh = h * 0.5f * scale, rr = 12f * scale;
+        float cx = (x + w * 0.5f) * popScale, cy = (y + h * 0.5f) * popScale;
+        float hw = w * 0.5f * popScale, hh = h * 0.5f * popScale, rr = 12f * popScale;
         float rimA = on ? (hov ? 0.62f : 0.44f) : (hov ? 0.22f : 0.08f);
         Render.RoundRect(b, popW, popH, cx, cy, hw, hh, rr, 0, cx, cy,
                          on ? acR : 1f, on ? acG : 1f, on ? acB : 1f, rimA);
-        Render.RoundRect(b, popW, popH, cx, cy, hw - 1.1f * scale, hh - 1.1f * scale, MathF.Max(1f, rr - 1.1f * scale), 0, cx, cy,
+        Render.RoundRect(b, popW, popH, cx, cy, hw - 1.1f * popScale, hh - 1.1f * popScale, MathF.Max(1f, rr - 1.1f * popScale), 0, cx, cy,
                          on ? 0.08f + acR * 0.09f : (hov ? 0.13f : 0.085f),
                          on ? 0.09f + acG * 0.09f : (hov ? 0.14f : 0.095f),
                          on ? 0.14f + acB * 0.11f : (hov ? 0.21f : 0.145f), 0.86f);
@@ -250,7 +254,7 @@ static unsafe partial class Program
 
         float badgeR = compact ? 14.5f : 17.5f;
         float icx = x + (compact ? 24f : 27f), icy = y + h * 0.5f;
-        Render.Circle(b, popW, popH, icx * scale, icy * scale, badgeR * scale,
+        Render.Circle(b, popW, popH, icx * popScale, icy * popScale, badgeR * popScale,
                       on ? acR : 0.52f, on ? acG : 0.56f, on ? acB : 0.70f, on ? 0.22f : 0.12f);
         DrawMiniToyIcon(b, iconKey, icx, icy, on, acR, acG, acB);
 
@@ -266,29 +270,29 @@ static unsafe partial class Program
             AddText(textX, y + 34f, textW, 19f, subtitle, on ? GdiColor(198, 216, 240) : GdiColor(154, 162, 188), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         }
 
-        float sx = (x + w - 23f) * scale, sy = (y + h * 0.5f) * scale;
-        float sw = 14.5f * scale, sh = 8.0f * scale;
+        float sx = (x + w - 23f) * popScale, sy = (y + h * 0.5f) * popScale;
+        float sw = 14.5f * popScale, sh = 8.0f * popScale;
         if (on) Render.RoundRect(b, popW, popH, sx, sy, sw, sh, sh, 0, sx, sy, acR * 0.85f + 0.10f, acG * 0.85f + 0.08f, acB * 0.85f + 0.12f);
         else Render.RoundRect(b, popW, popH, sx, sy, sw, sh, sh, 0, sx, sy, 0.24f, 0.26f, 0.34f);
-        float kx = on ? sx + 5.9f * scale : sx - 5.9f * scale;
-        Render.Circle(b, popW, popH, kx, sy, 5.8f * scale, 0.99f, 0.99f, 1.0f);
+        float kx = on ? sx + 5.9f * popScale : sx - 5.9f * popScale;
+        Render.Circle(b, popW, popH, kx, sy, 5.8f * popScale, 0.99f, 0.99f, 1.0f);
     }
 
     static void DrawActionTile(uint* b, float x, float y, float w, float h, string id, string title, string subtitle,
                                float acR, float acG, float acB, string iconKey, Action onClick)
     {
         bool hov = hoverId == id;
-        float cx = (x + w * 0.5f) * scale, cy = (y + h * 0.5f) * scale;
-        float hw = w * 0.5f * scale, hh = h * 0.5f * scale, rr = 11f * scale;
+        float cx = (x + w * 0.5f) * popScale, cy = (y + h * 0.5f) * popScale;
+        float hw = w * 0.5f * popScale, hh = h * 0.5f * popScale, rr = 11f * popScale;
         Render.RoundRect(b, popW, popH, cx, cy, hw, hh, rr, 0, cx, cy, acR, acG, acB, hov ? 0.42f : 0.22f);
-        Render.RoundRect(b, popW, popH, cx, cy, hw - 1.1f * scale, hh - 1.1f * scale, MathF.Max(1f, rr - 1.1f * scale), 0, cx, cy,
+        Render.RoundRect(b, popW, popH, cx, cy, hw - 1.1f * popScale, hh - 1.1f * popScale, MathF.Max(1f, rr - 1.1f * popScale), 0, cx, cy,
                          hov ? 0.12f + acR * 0.08f : 0.09f + acR * 0.04f,
                          hov ? 0.13f + acG * 0.08f : 0.10f + acG * 0.04f,
                          hov ? 0.18f + acB * 0.09f : 0.14f + acB * 0.06f, 0.88f);
         popHits.Add((x, y, w, h, id, onClick));
 
         float icx = x + 24f, icy = y + h * 0.5f;
-        Render.Circle(b, popW, popH, icx * scale, icy * scale, 15.5f * scale, acR, acG, acB, hov ? 0.30f : 0.20f);
+        Render.Circle(b, popW, popH, icx * popScale, icy * popScale, 15.5f * popScale, acR, acG, acB, hov ? 0.30f : 0.20f);
         DrawMiniToyIcon(b, iconKey, icx, icy, true, acR, acG, acB);
         AddText(x + 46f, y + 6f, w - 54f, 19f, title, GdiColor(250, 252, 255), fontSemi, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         AddText(x + 46f, y + 25f, w - 54f, 17f, subtitle, GdiColor(186, 200, 224), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -298,25 +302,25 @@ static unsafe partial class Program
     {
         bool hov = hoverId == id;
         float glowAmt = MathF.Max(hov ? 1f : 0f, hoverGlow);
-        float cx = (x + w * 0.5f) * scale, cy = (y + h * 0.5f) * scale;
-        float hw = w * 0.5f * scale, hh = h * 0.5f * scale, rr = rad * scale;
+        float cx = (x + w * 0.5f) * popScale, cy = (y + h * 0.5f) * popScale;
+        float hw = w * 0.5f * popScale, hh = h * 0.5f * popScale, rr = rad * popScale;
         if (active)
         {
             Render.RoundRect(b, popW, popH, cx, cy, hw, hh, rr, 0, cx, cy,
                              0.56f + 0.10f * glowAmt, 0.50f + 0.10f * glowAmt, 0.98f, 0.72f);
-            Render.RoundRect(b, popW, popH, cx, cy, hw - 1.1f * scale, hh - 1.1f * scale, MathF.Max(1, rr - 1.1f * scale),
+            Render.RoundRect(b, popW, popH, cx, cy, hw - 1.1f * popScale, hh - 1.1f * popScale, MathF.Max(1, rr - 1.1f * popScale),
                              0, cx, cy, 0.25f + 0.06f * glowAmt, 0.22f + 0.05f * glowAmt, 0.58f, 0.88f);
         }
         else if (glowAmt > 0.02f)
         {
             Render.RoundRect(b, popW, popH, cx, cy, hw, hh, rr, 0, cx, cy, 1f, 1f, 1f, 0.16f * glowAmt);
-            Render.RoundRect(b, popW, popH, cx, cy, hw - 1.0f * scale, hh - 1.0f * scale, MathF.Max(1, rr - 1.0f * scale),
+            Render.RoundRect(b, popW, popH, cx, cy, hw - 1.0f * popScale, hh - 1.0f * popScale, MathF.Max(1, rr - 1.0f * popScale),
                              0, cx, cy, 0.14f + 0.04f * glowAmt, 0.16f + 0.04f * glowAmt, 0.24f + 0.05f * glowAmt, 0.80f);
         }
         else
         {
             Render.RoundRect(b, popW, popH, cx, cy, hw, hh, rr, 0, cx, cy, 1f, 1f, 1f, 0.06f);
-            Render.RoundRect(b, popW, popH, cx, cy, hw - 1.0f * scale, hh - 1.0f * scale, MathF.Max(1, rr - 1.0f * scale),
+            Render.RoundRect(b, popW, popH, cx, cy, hw - 1.0f * popScale, hh - 1.0f * popScale, MathF.Max(1, rr - 1.0f * popScale),
                              0, cx, cy, 0.09f, 0.10f, 0.15f, 0.76f);
         }
     }
@@ -324,47 +328,47 @@ static unsafe partial class Program
     static void DrawToggleRow(uint* b, float x, float y, float w, float h, string id, string label, bool on, Action drawIcon, Action onClick)
     {
         bool hov = hoverId == id;
-        float cx = (x + w * 0.5f) * scale, cy = (y + h * 0.5f) * scale;
-        float hw = w * 0.5f * scale, hh = h * 0.5f * scale, rr = 10f * scale;
+        float cx = (x + w * 0.5f) * popScale, cy = (y + h * 0.5f) * popScale;
+        float hw = w * 0.5f * popScale, hh = h * 0.5f * popScale, rr = 10f * popScale;
         Render.RoundRect(b, popW, popH, cx, cy, hw, hh, rr, 0, cx, cy,
                          on ? 0.52f : 1f, on ? 0.46f : 1f, on ? 0.96f : 1f, hov ? 0.18f : (on ? 0.22f : 0.07f));
-        Render.RoundRect(b, popW, popH, cx, cy, hw - 1.0f * scale, hh - 1.0f * scale, MathF.Max(1f, rr - 1.0f * scale),
+        Render.RoundRect(b, popW, popH, cx, cy, hw - 1.0f * popScale, hh - 1.0f * popScale, MathF.Max(1f, rr - 1.0f * popScale),
                          0, cx, cy, on ? 0.13f : (hov ? 0.13f : 0.09f), on ? 0.14f : (hov ? 0.14f : 0.10f), on ? 0.23f : (hov ? 0.21f : 0.15f), 0.78f);
         popHits.Add((x, y, w, h, id, onClick));
         drawIcon?.Invoke();
         AddText(x + (drawIcon != null ? 38f : 13f), y, w - 76f, h, label, on ? GdiColor(248, 250, 255) : GdiColor(214, 218, 232), fontSemi, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-        float sx = (x + w - 26f) * scale, sy = (y + h * 0.5f) * scale;
-        float sw = 16.5f * scale, sh = 9.0f * scale;
+        float sx = (x + w - 26f) * popScale, sy = (y + h * 0.5f) * popScale;
+        float sw = 16.5f * popScale, sh = 9.0f * popScale;
         if (on) Render.RoundRect(b, popW, popH, sx, sy, sw, sh, sh, 0, sx, sy, 0.44f, 0.38f, 0.94f);
         else Render.RoundRect(b, popW, popH, sx, sy, sw, sh, sh, 0, sx, sy, 0.24f, 0.26f, 0.33f);
-        float kx = on ? sx + 6.8f * scale : sx - 6.8f * scale;
-        Render.Circle(b, popW, popH, kx, sy, 6.6f * scale, 0.98f, 0.98f, 1.0f);
+        float kx = on ? sx + 6.8f * popScale : sx - 6.8f * popScale;
+        Render.Circle(b, popW, popH, kx, sy, 6.6f * popScale, 0.98f, 0.98f, 1.0f);
     }
 
     static void DrawMiniToggle(uint* b, float x, float y, float w, float h, string id, string label, bool on, Action onClick)
     {
         bool hov = hoverId == id;
-        float cx = (x + w * 0.5f) * scale, cy = (y + h * 0.5f) * scale;
-        float hw = w * 0.5f * scale, hh = h * 0.5f * scale, rr = 9f * scale;
+        float cx = (x + w * 0.5f) * popScale, cy = (y + h * 0.5f) * popScale;
+        float hw = w * 0.5f * popScale, hh = h * 0.5f * popScale, rr = 9f * popScale;
         Render.RoundRect(b, popW, popH, cx, cy, hw, hh, rr, 0, cx, cy,
                          on ? 0.54f : 1f, on ? 0.48f : 1f, on ? 0.96f : 1f, hov ? 0.18f : (on ? 0.24f : 0.07f));
-        Render.RoundRect(b, popW, popH, cx, cy, hw - 1.0f * scale, hh - 1.0f * scale, MathF.Max(1f, rr - 1.0f * scale),
+        Render.RoundRect(b, popW, popH, cx, cy, hw - 1.0f * popScale, hh - 1.0f * popScale, MathF.Max(1f, rr - 1.0f * popScale),
                          0, cx, cy, on ? 0.14f : (hov ? 0.14f : 0.09f), on ? 0.15f : (hov ? 0.15f : 0.10f), on ? 0.24f : (hov ? 0.21f : 0.15f), 0.78f);
         popHits.Add((x, y, w, h, id, onClick));
         AddText(x + 11f, y, w - 46f, h, label, on ? GdiColor(248, 250, 255) : GdiColor(196, 200, 218), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        float sx = (x + w - 20f) * scale, sy = (y + h * 0.5f) * scale;
-        float sw = 12f * scale, sh = 6.6f * scale;
+        float sx = (x + w - 20f) * popScale, sy = (y + h * 0.5f) * popScale;
+        float sw = 12f * popScale, sh = 6.6f * popScale;
         if (on) Render.RoundRect(b, popW, popH, sx, sy, sw, sh, sh, 0, sx, sy, 0.44f, 0.38f, 0.94f);
         else Render.RoundRect(b, popW, popH, sx, sy, sw, sh, sh, 0, sx, sy, 0.24f, 0.26f, 0.33f);
-        float kx = on ? sx + 4.8f * scale : sx - 4.8f * scale;
-        Render.Circle(b, popW, popH, kx, sy, 4.7f * scale, 0.98f, 0.98f, 1.0f);
+        float kx = on ? sx + 4.8f * popScale : sx - 4.8f * popScale;
+        Render.Circle(b, popW, popH, kx, sy, 4.7f * popScale, 0.98f, 0.98f, 1.0f);
     }
 
     static void DrawSegmented(uint* b, float x, float y, float w, float h, string prefix, string[] labels, int activeIdx, Action<int> onPick)
     {
-        float cx = (x + w * 0.5f) * scale, cy = (y + h * 0.5f) * scale;
-        Render.RoundRect(b, popW, popH, cx, cy, w * 0.5f * scale, h * 0.5f * scale, 10 * scale, 0, cx, cy, 0.10f, 0.11f, 0.16f, 0.74f);
+        float cx = (x + w * 0.5f) * popScale, cy = (y + h * 0.5f) * popScale;
+        Render.RoundRect(b, popW, popH, cx, cy, w * 0.5f * popScale, h * 0.5f * popScale, 10 * popScale, 0, cx, cy, 0.10f, 0.11f, 0.16f, 0.74f);
         float segW = (w - 4f) / labels.Length;
         for (int i = 0; i < labels.Length; i++)
         {
@@ -373,9 +377,9 @@ static unsafe partial class Program
             bool act = i == activeIdx, hov = hoverId == id;
             if (act || hov)
             {
-                float scx = (sx + segW * 0.5f) * scale, scy = (sy + sh * 0.5f) * scale;
+                float scx = (sx + segW * 0.5f) * popScale, scy = (sy + sh * 0.5f) * popScale;
                 float r = act ? 0.46f : 0.22f, g = act ? 0.38f : 0.23f, bl = act ? 0.96f : 0.32f;
-                Render.RoundRect(b, popW, popH, scx, scy, segW * 0.5f * scale, sh * 0.5f * scale, 8 * scale, 0, scx, scy, r, g, bl, act ? 0.92f : 0.78f);
+                Render.RoundRect(b, popW, popH, scx, scy, segW * 0.5f * popScale, sh * 0.5f * popScale, 8 * popScale, 0, scx, scy, r, g, bl, act ? 0.92f : 0.78f);
             }
             int cap = i;
             popHits.Add((sx, sy, segW, sh, id, () => onPick(cap)));
@@ -385,7 +389,7 @@ static unsafe partial class Program
 
     static (float t01, string valLabel) GetLiveSliderInfo(string id) => id switch
     {
-        "sl_sm_size" => ((world.SnowmanScale - 0.35f) / 1.45f, $"{world.SnowmanScale:0.00}x ({((40f * world.SnowmanScale <= SnowWorld.ForegroundSnowmanMaxR) ? "Front" : "Behind Win")})"),
+        "sl_sm_size" => ((world.SnowmanScale - 0.35f) / 1.45f, $"{world.SnowmanScale:0.00}x ({((40f * world.SnowmanScale <= SnowWorld.ForegroundSnowmanMaxR) ? "Front" : "Behind")})"),
         "sl_mrad"    => ((world.MouseRadius - 20f) / 120f, $"{(int)MathF.Round(world.MouseRadius)}px"),
         "sl_layer"   => ((world.CustomLayerScale - 0.30f) / 4.70f, $"{world.CustomLayerScale:0.00}x"),
         "sl_amt"     => ((Cfg.TargetFlakes - 120f) / 1080f, $"{Cfg.TargetFlakes}"),
@@ -399,8 +403,8 @@ static unsafe partial class Program
         if (activeSlider == id && (dragSliderSnapId != id || dragSliderTab != activeTab))
         {
             // Snapshot clean panel background behind this slider before painting it so slider drags run in <0.2ms
-            int py0 = Math.Clamp((int)MathF.Floor((y - 2f) * scale), 0, popH - 1);
-            int py1 = Math.Clamp((int)MathF.Ceiling((y + h + 2f) * scale), py0 + 1, popH);
+            int py0 = Math.Clamp((int)MathF.Floor((y - 2f) * popScale), 0, popH - 1);
+            int py1 = Math.Clamp((int)MathF.Ceiling((y + h + 2f) * popScale), py0 + 1, popH);
             int stripH = py1 - py0;
             int need = popW * stripH;
             if (popDragStripBits == null || popDragStripBits.Length < need) popDragStripBits = new uint[need];
@@ -424,29 +428,31 @@ static unsafe partial class Program
         sliderVisPos[id] = visT;
 
         bool hot = activeSlider == id || hoverId == id;
-        float bgX = (x + w * 0.5f) * scale, bgY = (y + h * 0.5f) * scale;
-        Render.RoundRect(b, popW, popH, bgX, bgY, w * 0.5f * scale, h * 0.5f * scale, 9 * scale, 0, bgX, bgY, 1f, 1f, 1f, hot ? 0.14f : 0.07f);
-        Render.RoundRect(b, popW, popH, bgX, bgY, (w * 0.5f - 1f) * scale, (h * 0.5f - 1f) * scale, 8 * scale, 0, bgX, bgY, 0.09f, 0.10f, 0.15f, 0.78f);
-        AddText(x + 12f, y, 128f, h, label, GdiColor(214, 218, 234), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        float bgX = (x + w * 0.5f) * popScale, bgY = (y + h * 0.5f) * popScale;
+        Render.RoundRect(b, popW, popH, bgX, bgY, w * 0.5f * popScale, h * 0.5f * popScale, 9 * popScale, 0, bgX, bgY, 1f, 1f, 1f, hot ? 0.14f : 0.07f);
+        Render.RoundRect(b, popW, popH, bgX, bgY, (w * 0.5f - 1f) * popScale, (h * 0.5f - 1f) * popScale, 8 * popScale, 0, bgX, bgY, 0.09f, 0.10f, 0.15f, 0.78f);
+        AddText(x + 12f, y, 122f, h, label, GdiColor(214, 218, 234), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-        float trX = x + 144f, trW = MathF.Max(48f, w - 202f), trCy = y + h * 0.5f;
-        float trPxX = trX * scale, trPxW = trW * scale, trPxY = trCy * scale;
-        Render.RoundRect(b, popW, popH, trPxX + trPxW * 0.5f, trPxY, trPxW * 0.5f, 2.2f * scale, 2.2f * scale, 0, trPxX, trPxY, 0.24f, 0.26f, 0.36f, 0.90f);
+        float valBoxW = Math.Clamp(valueLabel.Length * 7.2f + 12f, 48f, 122f);
+        float valBoxX = x + w - 10f - valBoxW;
+        float trX = x + 140f, trW = MathF.Max(48f, valBoxX - trX - 14f), trCy = y + h * 0.5f;
+        float trPxX = trX * popScale, trPxW = trW * popScale, trPxY = trCy * popScale;
+        Render.RoundRect(b, popW, popH, trPxX + trPxW * 0.5f, trPxY, trPxW * 0.5f, 2.2f * popScale, 2.2f * popScale, 0, trPxX, trPxY, 0.24f, 0.26f, 0.36f, 0.90f);
 
         float fillW = trPxW * visT;
         if (fillW > 1f)
-            Render.RoundRect(b, popW, popH, trPxX + fillW * 0.5f, trPxY, fillW * 0.5f, 2.4f * scale, 2.4f * scale, 0, trPxX, trPxY, 0.46f, 0.40f, 0.95f, 0.96f);
+            Render.RoundRect(b, popW, popH, trPxX + fillW * 0.5f, trPxY, fillW * 0.5f, 2.4f * popScale, 2.4f * popScale, 0, trPxX, trPxY, 0.46f, 0.40f, 0.95f, 0.96f);
 
         float kx = trPxX + fillW;
-        if (hot) Render.Circle(b, popW, popH, kx, trPxY, 8.0f * scale, 0.48f, 0.44f, 0.96f, 0.35f);
-        Render.Circle(b, popW, popH, kx, trPxY, (hot ? 5.8f : 5.0f) * scale, 0.98f, 0.98f, 1.0f);
-        AddText(x + w - 52f, y, 42f, h, valueLabel, hot ? GdiColor(255, 255, 255) : GdiColor(186, 208, 255), fontSmall, 2u | DT_VCENTER | DT_SINGLELINE);
+        if (hot) Render.Circle(b, popW, popH, kx, trPxY, 8.0f * popScale, 0.48f, 0.44f, 0.96f, 0.35f);
+        Render.Circle(b, popW, popH, kx, trPxY, (hot ? 5.8f : 5.0f) * popScale, 0.98f, 0.98f, 1.0f);
+        AddText(valBoxX, y, valBoxW, h, valueLabel, hot ? GdiColor(255, 255, 255) : GdiColor(186, 208, 255), fontSmall, 2u | DT_VCENTER | DT_SINGLELINE);
         popSliders.Add((id, trX, y, trW, h, t01, onSlide));
     }
 
     static void DrawSceneIcon(uint* b, SceneKind kind, float cx, float cy, bool active)
     {
-        float x = cx * scale, y = cy * scale, lw = 1.5f * scale;
+        float x = cx * popScale, y = cy * popScale, lw = 1.5f * popScale;
         float r = active ? 0.98f : 0.90f, g = active ? 0.98f : 0.91f, bl = active ? 1.0f : 0.95f;
         switch (kind)
         {
@@ -454,46 +460,46 @@ static unsafe partial class Program
                 for (int k = 0; k < 8; k++)
                 {
                     float a1 = k * MathF.PI / 4 + 0.12f, a2 = (k + 1) * MathF.PI / 4 - 0.12f;
-                    Render.Line(b, popW, popH, x + MathF.Cos(a1) * 7.5f * scale, y + MathF.Sin(a1) * 7.5f * scale,
-                                x + MathF.Cos(a2) * 7.5f * scale, y + MathF.Sin(a2) * 7.5f * scale, lw, r, g, bl);
+                    Render.Line(b, popW, popH, x + MathF.Cos(a1) * 7.5f * popScale, y + MathF.Sin(a1) * 7.5f * popScale,
+                                x + MathF.Cos(a2) * 7.5f * popScale, y + MathF.Sin(a2) * 7.5f * popScale, lw, r, g, bl);
                 }
                 break;
             case SceneKind.Snow:
                 for (int k = 0; k < 3; k++)
                 {
                     float a = k * MathF.PI / 3;
-                    float dx = MathF.Cos(a) * 8f * scale, dy = MathF.Sin(a) * 8f * scale;
+                    float dx = MathF.Cos(a) * 8f * popScale, dy = MathF.Sin(a) * 8f * popScale;
                     Render.Line(b, popW, popH, x - dx, y - dy, x + dx, y + dy, lw, r, g, bl);
                 }
                 break;
             case SceneKind.Auto:
-                Render.Circle(b, popW, popH, x + 3f * scale, y - 3f * scale, 4.2f * scale, r, g, bl);
-                Render.Circle(b, popW, popH, x + 3f * scale, y - 3f * scale, 2.7f * scale, 0.15f, 0.15f, 0.21f);
-                Render.RoundRect(b, popW, popH, x - 1.5f * scale, y + 2.5f * scale, 6.5f * scale, 3.5f * scale, 3.2f * scale, 0, x, y, r, g, bl);
+                Render.Circle(b, popW, popH, x + 3f * popScale, y - 3f * popScale, 4.2f * popScale, r, g, bl);
+                Render.Circle(b, popW, popH, x + 3f * popScale, y - 3f * popScale, 2.7f * popScale, 0.15f, 0.15f, 0.21f);
+                Render.RoundRect(b, popW, popH, x - 1.5f * popScale, y + 2.5f * popScale, 6.5f * popScale, 3.5f * popScale, 3.2f * popScale, 0, x, y, r, g, bl);
                 break;
             case SceneKind.Rain:
-                Render.RoundRect(b, popW, popH, x, y - 2.5f * scale, 7.2f * scale, 3.6f * scale, 3.4f * scale, 0, x, y, r, g, bl);
+                Render.RoundRect(b, popW, popH, x, y - 2.5f * popScale, 7.2f * popScale, 3.6f * popScale, 3.4f * popScale, 0, x, y, r, g, bl);
                 for (int k = -1; k <= 1; k++)
-                    Render.Line(b, popW, popH, x + k * 3.8f * scale, y + 3.2f * scale, x + (k * 3.8f - 1.2f) * scale, y + 7.2f * scale, lw, r, g, bl);
+                    Render.Line(b, popW, popH, x + k * 3.8f * popScale, y + 3.2f * popScale, x + (k * 3.8f - 1.2f) * popScale, y + 7.2f * popScale, lw, r, g, bl);
                 break;
             case SceneKind.Storm:
-                Render.RoundRect(b, popW, popH, x, y - 3f * scale, 7.2f * scale, 3.6f * scale, 3.4f * scale, 0, x, y, r, g, bl);
-                Render.Line(b, popW, popH, x + 1f * scale, y + 1.5f * scale, x - 2f * scale, y + 5f * scale, lw, r, g, bl);
-                Render.Line(b, popW, popH, x - 2f * scale, y + 5f * scale, x + 1.5f * scale, y + 5f * scale, lw, r, g, bl);
-                Render.Line(b, popW, popH, x + 1.5f * scale, y + 5f * scale, x - 1f * scale, y + 8.5f * scale, lw, r, g, bl);
+                Render.RoundRect(b, popW, popH, x, y - 3f * popScale, 7.2f * popScale, 3.6f * popScale, 3.4f * popScale, 0, x, y, r, g, bl);
+                Render.Line(b, popW, popH, x + 1f * popScale, y + 1.5f * popScale, x - 2f * popScale, y + 5f * popScale, lw, r, g, bl);
+                Render.Line(b, popW, popH, x - 2f * popScale, y + 5f * popScale, x + 1.5f * popScale, y + 5f * popScale, lw, r, g, bl);
+                Render.Line(b, popW, popH, x + 1.5f * popScale, y + 5f * popScale, x - 1f * popScale, y + 8.5f * popScale, lw, r, g, bl);
                 break;
             case SceneKind.Wind:
-                Render.Line(b, popW, popH, x - 7f * scale, y - 4f * scale, x + 6f * scale, y - 4f * scale, lw, r, g, bl);
-                Render.Line(b, popW, popH, x - 5f * scale, y, x + 8f * scale, y, lw, r, g, bl);
-                Render.Line(b, popW, popH, x - 7f * scale, y + 4f * scale, x + 4f * scale, y + 4f * scale, lw, r, g, bl);
+                Render.Line(b, popW, popH, x - 7f * popScale, y - 4f * popScale, x + 6f * popScale, y - 4f * popScale, lw, r, g, bl);
+                Render.Line(b, popW, popH, x - 5f * popScale, y, x + 8f * popScale, y, lw, r, g, bl);
+                Render.Line(b, popW, popH, x - 7f * popScale, y + 4f * popScale, x + 4f * popScale, y + 4f * popScale, lw, r, g, bl);
                 break;
             case SceneKind.Sun:
-                Render.Circle(b, popW, popH, x, y, 3.8f * scale, r, g, bl);
+                Render.Circle(b, popW, popH, x, y, 3.8f * popScale, r, g, bl);
                 for (int k = 0; k < 8; k++)
                 {
                     float a = k * MathF.PI / 4;
-                    Render.Line(b, popW, popH, x + MathF.Cos(a) * 5.8f * scale, y + MathF.Sin(a) * 5.8f * scale,
-                                x + MathF.Cos(a) * 8.2f * scale, y + MathF.Sin(a) * 8.2f * scale, lw, r, g, bl);
+                    Render.Line(b, popW, popH, x + MathF.Cos(a) * 5.8f * popScale, y + MathF.Sin(a) * 5.8f * popScale,
+                                x + MathF.Cos(a) * 8.2f * popScale, y + MathF.Sin(a) * 8.2f * popScale, lw, r, g, bl);
                 }
                 break;
             case SceneKind.Stars:
@@ -501,51 +507,51 @@ static unsafe partial class Program
                 {
                     float a1 = k * 2 * MathF.PI / 5 - MathF.PI / 2;
                     float a2 = (k + 2) % 5 * 2 * MathF.PI / 5 - MathF.PI / 2;
-                    Render.Line(b, popW, popH, x + MathF.Cos(a1) * 7.8f * scale, y + MathF.Sin(a1) * 7.8f * scale,
-                                x + MathF.Cos(a2) * 7.8f * scale, y + MathF.Sin(a2) * 7.8f * scale, lw * 0.85f, r, g, bl);
+                    Render.Line(b, popW, popH, x + MathF.Cos(a1) * 7.8f * popScale, y + MathF.Sin(a1) * 7.8f * popScale,
+                                x + MathF.Cos(a2) * 7.8f * popScale, y + MathF.Sin(a2) * 7.8f * popScale, lw * 0.85f, r, g, bl);
                 }
                 break;
             case SceneKind.Leaves:
-                Render.RoundRect(b, popW, popH, x, y, 6.8f * scale, 3.4f * scale, 3.2f * scale, -0.55f, x, y, r, g, bl);
-                Render.Line(b, popW, popH, x - 5f * scale, y + 4f * scale, x + 4f * scale, y - 3f * scale, 1.1f * scale, 0.15f, 0.15f, 0.21f);
+                Render.RoundRect(b, popW, popH, x, y, 6.8f * popScale, 3.4f * popScale, 3.2f * popScale, -0.55f, x, y, r, g, bl);
+                Render.Line(b, popW, popH, x - 5f * popScale, y + 4f * popScale, x + 4f * popScale, y - 3f * popScale, 1.1f * popScale, 0.15f, 0.15f, 0.21f);
                 break;
             case SceneKind.Blossoms:
                 for (int k = 0; k < 5; k++)
                 {
                     float a = k * 2 * MathF.PI / 5 - MathF.PI / 2;
-                    Render.Circle(b, popW, popH, x + MathF.Cos(a) * 4.5f * scale, y + MathF.Sin(a) * 4.5f * scale, 2.8f * scale, r, g, bl);
+                    Render.Circle(b, popW, popH, x + MathF.Cos(a) * 4.5f * popScale, y + MathF.Sin(a) * 4.5f * popScale, 2.8f * popScale, r, g, bl);
                 }
-                Render.Circle(b, popW, popH, x, y, 2.0f * scale, 0.15f, 0.15f, 0.21f);
+                Render.Circle(b, popW, popH, x, y, 2.0f * popScale, 0.15f, 0.15f, 0.21f);
                 break;
             case SceneKind.Bubbles:
-                Render.Circle(b, popW, popH, x - 2.2f * scale, y + 1.5f * scale, 5.2f * scale, r, g, bl);
-                Render.Circle(b, popW, popH, x - 2.2f * scale, y + 1.5f * scale, 3.7f * scale, 0.15f, 0.15f, 0.21f);
-                Render.Circle(b, popW, popH, x + 4.8f * scale, y - 4.2f * scale, 2.8f * scale, r, g, bl);
-                Render.Circle(b, popW, popH, x + 4.8f * scale, y - 4.2f * scale, 1.6f * scale, 0.15f, 0.15f, 0.21f);
+                Render.Circle(b, popW, popH, x - 2.2f * popScale, y + 1.5f * popScale, 5.2f * popScale, r, g, bl);
+                Render.Circle(b, popW, popH, x - 2.2f * popScale, y + 1.5f * popScale, 3.7f * popScale, 0.15f, 0.15f, 0.21f);
+                Render.Circle(b, popW, popH, x + 4.8f * popScale, y - 4.2f * popScale, 2.8f * popScale, r, g, bl);
+                Render.Circle(b, popW, popH, x + 4.8f * popScale, y - 4.2f * popScale, 1.6f * popScale, 0.15f, 0.15f, 0.21f);
                 break;
             case SceneKind.Fireflies:
-                Render.Line(b, popW, popH, x - 7f * scale, y, x + 7f * scale, y, lw, r, g, bl);
-                Render.Line(b, popW, popH, x, y - 7f * scale, x, y + 7f * scale, lw, r, g, bl);
-                Render.Circle(b, popW, popH, x, y, 2.5f * scale, r, g, bl);
+                Render.Line(b, popW, popH, x - 7f * popScale, y, x + 7f * popScale, y, lw, r, g, bl);
+                Render.Line(b, popW, popH, x, y - 7f * popScale, x, y + 7f * popScale, lw, r, g, bl);
+                Render.Circle(b, popW, popH, x, y, 2.5f * popScale, r, g, bl);
                 break;
             case SceneKind.Fireworks:
                 for (int k = 0; k < 6; k++)
                 {
                     float a = k * MathF.PI / 3;
-                    Render.Line(b, popW, popH, x + MathF.Cos(a) * 2.5f * scale, y + MathF.Sin(a) * 2.5f * scale,
-                                x + MathF.Cos(a) * 7.5f * scale, y + MathF.Sin(a) * 7.5f * scale, lw * 0.9f, r, g, bl);
+                    Render.Line(b, popW, popH, x + MathF.Cos(a) * 2.5f * popScale, y + MathF.Sin(a) * 2.5f * popScale,
+                                x + MathF.Cos(a) * 7.5f * popScale, y + MathF.Sin(a) * 7.5f * popScale, lw * 0.9f, r, g, bl);
                 }
-                Render.Circle(b, popW, popH, x, y, 2.0f * scale, 1.0f, 0.85f, 0.32f);
+                Render.Circle(b, popW, popH, x, y, 2.0f * popScale, 1.0f, 0.85f, 0.32f);
                 break;
             case SceneKind.Aurora:
-                Render.Line(b, popW, popH, x - 7f * scale, y + 4f * scale, x - 2f * scale, y - 4f * scale, lw * 1.4f, 0.22f, 0.92f, 0.72f);
-                Render.Line(b, popW, popH, x - 2f * scale, y - 4f * scale, x + 3f * scale, y + 3f * scale, lw * 1.4f, 0.36f, 0.76f, 1.0f);
-                Render.Line(b, popW, popH, x + 3f * scale, y + 3f * scale, x + 7f * scale, y - 3f * scale, lw * 1.4f, 0.70f, 0.44f, 1.0f);
+                Render.Line(b, popW, popH, x - 7f * popScale, y + 4f * popScale, x - 2f * popScale, y - 4f * popScale, lw * 1.4f, 0.22f, 0.92f, 0.72f);
+                Render.Line(b, popW, popH, x - 2f * popScale, y - 4f * popScale, x + 3f * popScale, y + 3f * popScale, lw * 1.4f, 0.36f, 0.76f, 1.0f);
+                Render.Line(b, popW, popH, x + 3f * popScale, y + 3f * popScale, x + 7f * popScale, y - 3f * popScale, lw * 1.4f, 0.70f, 0.44f, 1.0f);
                 break;
             case SceneKind.Confetti:
-                Render.RoundRect(b, popW, popH, x - 4f * scale, y - 3f * scale, 2.6f * scale, 1.3f * scale, 0.6f * scale, -0.4f, x, y, 1.0f, 0.35f, 0.45f);
-                Render.RoundRect(b, popW, popH, x + 4f * scale, y - 1f * scale, 2.6f * scale, 1.3f * scale, 0.6f * scale, 0.5f, x, y, 0.28f, 0.82f, 1.0f);
-                Render.RoundRect(b, popW, popH, x - 1f * scale, y + 4f * scale, 2.6f * scale, 1.3f * scale, 0.6f * scale, 0.2f, x, y, 1.0f, 0.84f, 0.22f);
+                Render.RoundRect(b, popW, popH, x - 4f * popScale, y - 3f * popScale, 2.6f * popScale, 1.3f * popScale, 0.6f * popScale, -0.4f, x, y, 1.0f, 0.35f, 0.45f);
+                Render.RoundRect(b, popW, popH, x + 4f * popScale, y - 1f * popScale, 2.6f * popScale, 1.3f * popScale, 0.6f * popScale, 0.5f, x, y, 0.28f, 0.82f, 1.0f);
+                Render.RoundRect(b, popW, popH, x - 1f * popScale, y + 4f * popScale, 2.6f * popScale, 1.3f * popScale, 0.6f * popScale, 0.2f, x, y, 1.0f, 0.84f, 0.22f);
                 break;
         }
     }
@@ -772,27 +778,27 @@ static unsafe partial class Program
 
         if (vis == SceneKind.Aurora)
         {
-            int xStep = Math.Max(14, (int)(16f * scale));
+            int xStep = Math.Max(14, (int)(16f * popScale));
             for (int x = 0; x < popW; x += xStep)
             {
-                float lx = x / scale;
+                float lx = x / popScale;
                 float wave1 = 92f + MathF.Sin(lx * 0.022f + t * 1.4f) * 28f + MathF.Cos(lx * 0.045f - t * 0.9f) * 14f;
                 float amp = 0.5f + 0.5f * MathF.Sin(lx * 0.015f - t * 0.8f);
                 float cr = 0.16f + 0.45f * amp, cg = 0.90f - 0.35f * amp, cb = 0.65f + 0.32f * amp;
-                Render.Glow(b, popW, popH, x, wave1 * scale, 28f * scale, 0.16f, cr, cg, cb);
+                Render.Glow(b, popW, popH, x, wave1 * popScale, 28f * popScale, 0.16f, cr, cg, cb);
             }
         }
         else if (vis == SceneKind.Sun)
         {
-            Render.Glow(b, popW, popH, popW * 0.88f, 18f * scale, 145f * scale, 0.24f, 1.0f, 0.84f, 0.36f);
-            Render.Line(b, popW, popH, popW * 0.88f, 0, popW * 0.35f, popH * 0.45f, 34f * scale, 1.0f, 0.90f, 0.55f, 0.07f);
+            Render.Glow(b, popW, popH, popW * 0.88f, 18f * popScale, 145f * popScale, 0.24f, 1.0f, 0.84f, 0.36f);
+            Render.Line(b, popW, popH, popW * 0.88f, 0, popW * 0.35f, popH * 0.45f, 34f * popScale, 1.0f, 0.90f, 0.55f, 0.07f);
         }
         else if (vis == SceneKind.Storm)
         {
             if (Rnd.F(0, 1) < 0.014f) popHoverFlash = 0.95f;
             popHoverFlash = MathF.Max(0f, popHoverFlash - dt * 3.8f);
             if (popHoverFlash > 0.02f)
-                Render.Glow(b, popW, popH, popW * 0.55f, popH * 0.18f, 210f * scale, 0.24f * popHoverFlash, 0.78f, 0.88f, 1.0f);
+                Render.Glow(b, popW, popH, popW * 0.55f, popH * 0.18f, 210f * popScale, 0.24f * popHoverFlash, 0.78f, 0.88f, 1.0f);
         }
 
         float dtEff = Math.Clamp(dt, 0.004f, 0.05f);
@@ -810,8 +816,8 @@ static unsafe partial class Program
                     p.Y += (st ? 340f : 260f) * dtEff;
                     if (p.Y > PopLogicalH + 14) { p.Y = -14; p.X = Rnd.F(-30, PopLogicalW); }
                     if (p.X > PopLogicalW + 14) p.X -= PopLogicalW + 28;
-                    float len = (8f + p.Sz * 2.2f) * scale, dx = (st ? 2.4f : 0.7f) * scale;
-                    Render.Line(b, popW, popH, p.X * scale, p.Y * scale, p.X * scale - dx, p.Y * scale - len, 1.15f * scale, 0.78f, 0.90f, 1.0f, p.Alpha * 0.52f);
+                    float len = (8f + p.Sz * 2.2f) * popScale, dx = (st ? 2.4f : 0.7f) * popScale;
+                    Render.Line(b, popW, popH, p.X * popScale, p.Y * popScale, p.X * popScale - dx, p.Y * popScale - len, 1.15f * popScale, 0.78f, 0.90f, 1.0f, p.Alpha * 0.52f);
                     break;
                 }
                 case SceneKind.Wind:
@@ -819,7 +825,7 @@ static unsafe partial class Program
                     p.X += (210f + p.Sz * 30f) * dtEff;
                     p.Y += MathF.Sin(t * 2.2f + p.Phase) * 18f * dtEff;
                     if (p.X > PopLogicalW + 28) { p.X = -28; p.Y = Rnd.F(12, PopLogicalH - 12); }
-                    Render.Line(b, popW, popH, p.X * scale, p.Y * scale, (p.X - 18f - p.Sz * 3f) * scale, p.Y * scale, 1.2f * scale, 0.84f, 0.92f, 1.0f, p.Alpha * 0.36f);
+                    Render.Line(b, popW, popH, p.X * popScale, p.Y * popScale, (p.X - 18f - p.Sz * 3f) * popScale, p.Y * popScale, 1.2f * popScale, 0.84f, 0.92f, 1.0f, p.Alpha * 0.36f);
                     break;
                 }
                 case SceneKind.Bubbles:
@@ -827,9 +833,9 @@ static unsafe partial class Program
                     p.X += MathF.Sin(t * 1.4f + p.Phase) * 12f * dtEff;
                     p.Y -= (26f + p.Sz * 4f) * dtEff;
                     if (p.Y < -14) { p.Y = PopLogicalH + 14; p.X = Rnd.F(12, PopLogicalW - 12); }
-                    float rad = (p.Sz * 2.1f + 2.5f) * scale;
-                    Render.Circle(b, popW, popH, p.X * scale, p.Y * scale, rad, 0.58f, 0.88f, 1.0f, p.Alpha * 0.24f);
-                    Render.Circle(b, popW, popH, (p.X - p.Sz * 0.65f) * scale, (p.Y - p.Sz * 0.65f) * scale, MathF.Max(1f, rad * 0.26f), 1f, 1f, 1f, p.Alpha * 0.52f);
+                    float rad = (p.Sz * 2.1f + 2.5f) * popScale;
+                    Render.Circle(b, popW, popH, p.X * popScale, p.Y * popScale, rad, 0.58f, 0.88f, 1.0f, p.Alpha * 0.24f);
+                    Render.Circle(b, popW, popH, (p.X - p.Sz * 0.65f) * popScale, (p.Y - p.Sz * 0.65f) * popScale, MathF.Max(1f, rad * 0.26f), 1f, 1f, 1f, p.Alpha * 0.52f);
                     break;
                 }
                 case SceneKind.Stars:
@@ -842,8 +848,8 @@ static unsafe partial class Program
                     if (p.Y < 6) p.Y = PopLogicalH - 6; if (p.Y > PopLogicalH - 6) p.Y = 6;
                     float tw = 0.35f + 0.65f * (0.5f + 0.5f * MathF.Sin(t * 3.0f + p.Phase * 2f));
                     (float cr, float cg, float cb) = ff ? (0.82f, 1.0f, 0.34f) : (0.94f, 0.96f, 1.0f);
-                    Render.Glow(b, popW, popH, p.X * scale, p.Y * scale, (p.Sz * 2.4f + 2f) * scale, p.Alpha * tw * 0.45f, cr, cg, cb);
-                    Render.Circle(b, popW, popH, p.X * scale, p.Y * scale, MathF.Max(1f, p.Sz * 0.55f) * scale, 1f, 1f, 0.92f, p.Alpha * tw);
+                    Render.Glow(b, popW, popH, p.X * popScale, p.Y * popScale, (p.Sz * 2.4f + 2f) * popScale, p.Alpha * tw * 0.45f, cr, cg, cb);
+                    Render.Circle(b, popW, popH, p.X * popScale, p.Y * popScale, MathF.Max(1f, p.Sz * 0.55f) * popScale, 1f, 1f, 0.92f, p.Alpha * tw);
                     break;
                 }
                 case SceneKind.Leaves:
@@ -855,7 +861,7 @@ static unsafe partial class Program
                     if (p.Y > PopLogicalH + 10) { p.Y = -10; p.X = Rnd.F(0, PopLogicalW); }
                     if (p.X > PopLogicalW + 10) p.X -= PopLogicalW + 20;
                     (float cr, float cg, float cb) = pink ? (1.0f, 0.70f, 0.84f) : ((p.Kind & 1) == 0 ? (0.96f, 0.46f, 0.14f) : (0.96f, 0.72f, 0.18f));
-                    Render.RoundRect(b, popW, popH, p.X * scale, p.Y * scale, (p.Sz * 0.8f + 1.5f) * scale, (p.Sz * 0.45f + 0.8f) * scale, 1.0f * scale, t * 2.2f + p.Phase, p.X * scale, p.Y * scale, cr, cg, cb, p.Alpha * 0.55f);
+                    Render.RoundRect(b, popW, popH, p.X * popScale, p.Y * popScale, (p.Sz * 0.8f + 1.5f) * popScale, (p.Sz * 0.45f + 0.8f) * popScale, 1.0f * popScale, t * 2.2f + p.Phase, p.X * popScale, p.Y * popScale, cr, cg, cb, p.Alpha * 0.55f);
                     break;
                 }
                 case SceneKind.Confetti:
@@ -865,8 +871,8 @@ static unsafe partial class Program
                     p.Y += (vis == SceneKind.Fireworks ? 36f : 56f) * dtEff;
                     if (p.Y > PopLogicalH + 10) { p.Y = -10; p.X = Rnd.F(12, PopLogicalW - 12); }
                     (float cr, float cg, float cb) = (p.Kind % 4) switch { 0 => (1f, 0.34f, 0.46f), 1 => (0.28f, 0.84f, 1f), 2 => (1f, 0.84f, 0.22f), _ => (0.72f, 0.48f, 1f) };
-                    if (vis == SceneKind.Fireworks) Render.Glow(b, popW, popH, p.X * scale, p.Y * scale, p.Sz * 2.2f * scale, p.Alpha * 0.45f, cr, cg, cb);
-                    else Render.RoundRect(b, popW, popH, p.X * scale, p.Y * scale, 2.5f * scale, 1.4f * scale, 0.5f * scale, t * 3.5f + p.Phase, p.X * scale, p.Y * scale, cr, cg, cb, p.Alpha * 0.62f);
+                    if (vis == SceneKind.Fireworks) Render.Glow(b, popW, popH, p.X * popScale, p.Y * popScale, p.Sz * 2.2f * popScale, p.Alpha * 0.45f, cr, cg, cb);
+                    else Render.RoundRect(b, popW, popH, p.X * popScale, p.Y * popScale, 2.5f * popScale, 1.4f * popScale, 0.5f * popScale, t * 3.5f + p.Phase, p.X * popScale, p.Y * popScale, cr, cg, cb, p.Alpha * 0.62f);
                     break;
                 }
                 case SceneKind.Sun:
@@ -874,7 +880,7 @@ static unsafe partial class Program
                     p.X += MathF.Sin(t * 0.8f + p.Phase) * 10f * dtEff;
                     p.Y += 16f * dtEff;
                     if (p.Y > PopLogicalH + 10) { p.Y = -10; p.X = Rnd.F(10, PopLogicalW - 10); }
-                    Render.Glow(b, popW, popH, p.X * scale, p.Y * scale, (p.Sz * 2f + 1.5f) * scale, p.Alpha * 0.34f, 1.0f, 0.88f, 0.42f);
+                    Render.Glow(b, popW, popH, p.X * popScale, p.Y * popScale, (p.Sz * 2f + 1.5f) * popScale, p.Alpha * 0.34f, 1.0f, 0.88f, 0.42f);
                     break;
                 }
                 default: // Snow & Aurora gentle flakes
@@ -882,7 +888,7 @@ static unsafe partial class Program
                     p.X += MathF.Sin(t * 1.4f + p.Phase) * 14f * dtEff;
                     p.Y += (28f + p.Sz * 8f) * dtEff;
                     if (p.Y > PopLogicalH + 10) { p.Y = -10; p.X = Rnd.F(0, PopLogicalW); }
-                    Render.Disc(b, popW, popH, p.X * scale, p.Y * scale, MathF.Max(1.2f, p.Sz * 0.72f) * scale, p.Alpha * 0.52f);
+                    Render.Disc(b, popW, popH, p.X * popScale, p.Y * popScale, MathF.Max(1.2f, p.Sz * 0.72f) * popScale, p.Alpha * 0.52f);
                     break;
                 }
             }
@@ -944,8 +950,8 @@ static unsafe partial class Program
         PaintPopupBackdrop(b, hoveredCardScene ?? activeApplied, popAnimDt, world.Time);
 
         // Subtle inner edge rim around popup for crisp glass finish
-        Render.RoundRect(b, popW, popH, PopLogicalW * 0.5f * scale, PopLogicalH * 0.5f * scale,
-                         PopLogicalW * 0.5f * scale, PopLogicalH * 0.5f * scale, 10f * scale, 0, 0, 0, 1f, 1f, 1f, 0.05f);
+        Render.RoundRect(b, popW, popH, PopLogicalW * 0.5f * popScale, PopLogicalH * 0.5f * popScale,
+                         PopLogicalW * 0.5f * popScale, PopLogicalH * 0.5f * popScale, 10f * popScale, 0, 0, 0, 1f, 1f, 1f, 0.05f);
 
         float pad = 16f, innerW = PopLogicalW - pad * 2f;
 
@@ -959,8 +965,8 @@ static unsafe partial class Program
                 ? (world.FullSnowAutoClearing ? "Snow • Auto-Clearing" : "Full-Screen Snow")
                 : (world.MixMode ? world.MixSummary : $"{world.EffectiveScene} • {Cfg.TargetFlakes}"));
         float stX = pad + 146f, stW = 196f, stH = 23f, stY = 13.5f;
-        float stCx = (stX + stW * 0.5f) * scale, stCy = (stY + stH * 0.5f) * scale;
-        Render.RoundRect(b, popW, popH, stCx, stCy, stW * 0.5f * scale, stH * 0.5f * scale, 11.5f * scale, 0, stCx, stCy,
+        float stCx = (stX + stW * 0.5f) * popScale, stCy = (stY + stH * 0.5f) * popScale;
+        Render.RoundRect(b, popW, popH, stCx, stCy, stW * 0.5f * popScale, stH * 0.5f * popScale, 11.5f * popScale, 0, stCx, stCy,
                          paused ? 0.42f : 0.24f, paused ? 0.22f : 0.42f, paused ? 0.26f : 0.72f, 0.34f);
         AddText(stX + 8f, stY, stW - 16f, stH, hdrStatus,
                 paused ? GdiColor(255, 198, 206) : GdiColor(186, 226, 255), fontSmall, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -978,24 +984,28 @@ static unsafe partial class Program
         AddText(clsX, 12f, 28f, 26f, "×", GdiColor(220, 224, 240), fontSemi);
         popHits.Add((clsX, 12f, 28f, 26f, "hdr_close", HidePopup));
 
-        // 7 Clean Tabs: Scene | Toys | Physics | Vehicles | Buddies | Focus | Power
-        Render.RoundRect(b, popW, popH, PopLogicalW * 0.5f * scale, 62f * scale, innerW * 0.5f * scale, 16f * scale, 11f * scale, 0, 0, 0, 0.06f, 0.07f, 0.12f, 0.86f);
-        string[] tabs = { "Scene", "Toys", "Physics", "Vehicles", "Buddies", "Focus", "Power" };
-        float tabW = (innerW - 8f) / tabs.Length;
+        // 7 Clean Beginner-Friendly Tabs: Weather | Fun & Toys | Effects | Cars & Boats | Pets | Focus | Battery
+        Render.RoundRect(b, popW, popH, PopLogicalW * 0.5f * popScale, 62f * popScale, innerW * 0.5f * popScale, 16f * popScale, 11f * popScale, 0, 0, 0, 0.06f, 0.07f, 0.12f, 0.86f);
+        string[] tabs = { "Weather", "Fun & Toys", "Effects", "Cars & Boats", "Pets", "Focus", "Battery" };
+        float[] tabWeights = { 72f, 90f, 64f, 102f, 52f, 62f, 74f };
+        float tabSpan = innerW - 8f, weightSum = 0f;
+        for (int i = 0; i < tabWeights.Length; i++) weightSum += tabWeights[i];
+        float tx = pad + 4f;
         for (int i = 0; i < tabs.Length; i++)
         {
-            float tx = pad + 4f + i * tabW, ty = 49f, th = 26f;
+            float tabW = tabSpan * (tabWeights[i] / weightSum), ty = 49f, th = 26f;
             string tid = $"tab_{i}";
             bool act = i == activeTab, hov = hoverId == tid;
             if (act || hov)
             {
-                float tcx = (tx + tabW * 0.5f) * scale, tcy = (ty + th * 0.5f) * scale;
+                float tcx = (tx + tabW * 0.5f) * popScale, tcy = (ty + th * 0.5f) * popScale;
                 float r = act ? 0.44f : 0.20f, g = act ? 0.38f : 0.22f, bl = act ? 0.94f : 0.34f;
-                Render.RoundRect(b, popW, popH, tcx, tcy, tabW * 0.5f * scale, th * 0.5f * scale, 8 * scale, 0, tcx, tcy, r, g, bl, act ? 0.94f : 0.78f);
+                Render.RoundRect(b, popW, popH, tcx, tcy, tabW * 0.5f * popScale, th * 0.5f * popScale, 8 * popScale, 0, tcx, tcy, r, g, bl, act ? 0.94f : 0.78f);
             }
             int cap = i;
             popHits.Add((tx, ty, tabW, th, tid, () => activeTab = cap));
             AddText(tx, ty, tabW, th, tabs[i], act ? GdiColor(255, 255, 255) : GdiColor(186, 192, 214), fontSemi);
+            tx += tabW;
         }
 
         if (activeTab == 0) // Scene
@@ -1122,20 +1132,20 @@ static unsafe partial class Program
             AddText(pad, 552f, innerW, 38f, "Launch Celebration Fireworks Burst", GdiColor(252, 228, 152), fontSemi);
             popHits.Add((pad, 552f, innerW, 38f, "sc_cel", () => world.TriggerCelebration()));
 
-            AddText(pad, 595f, innerW, 18f, "Hover any card for live preview  •  Open Toys tab for Gulail, Snowman & Full-Screen Snow", GdiColor(168, 174, 198), fontSmall);
+            AddText(pad, 595f, innerW, 18f, "Tip: Slide mouse over snow to roll snowballs  •  Tap/double-tap a snowball to burst back into snow", GdiColor(168, 174, 198), fontSmall);
         }
-        else if (activeTab == 1) // Toys & Festive Fun
+        else if (activeTab == 1) // Fun & Toys
         {
-            AddText(pad, 88f, innerW, 15f, "INTERACTIVE TOYS & CHRISTMAS PROPS", GdiColor(180, 188, 218), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            AddText(pad, 88f, innerW, 15f, "INTERACTIVE TOYS & FESTIVE PROPS", GdiColor(180, 188, 218), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             float cw2 = (innerW - 10f) / 2f, ch2 = 66f, gapY = 10f;
 
-            DrawFeatureCard(b, pad, 108f, cw2, ch2, "sling_on", "Gulail (Slingshot)", "Aim & shoot snowmen, gifts & bells",
+            DrawFeatureCard(b, pad, 108f, cw2, ch2, "sling_on", "Gulail (Slingshot)", "Pull pouch to shoot; drag base to move",
                             world.SlingshotOn, 0.96f, 0.68f, 0.24f, "gulail", () =>
             {
                 world.SetSlingshotEnabled(!world.SlingshotOn);
                 SaveSetting("slingshot", world.SlingshotOn);
             });
-            DrawFeatureCard(b, pad + cw2 + 10f, 108f, cw2, ch2, "balls", "Snowballs & Snowman", "Roll, drag & stack 3-ball snowmen",
+            DrawFeatureCard(b, pad + cw2 + 10f, 108f, cw2, ch2, "balls", "Snowballs & Snowman", "Roll & stack 3 balls; tap ball for snow",
                             world.SnowballsOn, 0.44f, 0.80f, 1.0f, "snowman", () =>
             {
                 world.SnowballsOn = !world.SnowballsOn;
@@ -1160,7 +1170,7 @@ static unsafe partial class Program
                 SaveSetting("campfire", world.CampfireOn);
             });
 
-            DrawFeatureCard(b, pad, 108f + (ch2 + gapY) * 2f, cw2, ch2, "fs_snow", "Full-Screen Snow", "Uncapped deep snow + auto car clear",
+            DrawFeatureCard(b, pad, 108f + (ch2 + gapY) * 2f, cw2, ch2, "fs_snow", "Full-Screen Snow", "Fills whole screen + auto car clear",
                             world.FullScreenSnowOn, 0.34f, 0.88f, 0.98f, "fssnow", () =>
             {
                 world.SetFullScreenSnow(!world.FullScreenSnowOn);
@@ -1168,7 +1178,7 @@ static unsafe partial class Program
                 SaveSetting("snowCrane", world.CraneOn);
                 SaveSetting("vehicleAuto", world.VehicleAuto);
             });
-            DrawFeatureCard(b, pad + cw2 + 10f, 108f + (ch2 + gapY) * 2f, cw2, ch2, "layer_br", "Layer Brush", "Sweep mouse to peel snow layer-by-layer",
+            DrawFeatureCard(b, pad + cw2 + 10f, 108f + (ch2 + gapY) * 2f, cw2, ch2, "layer_br", "Layer Brush", "Brush peels snow layers (pauses rolling)",
                             world.LayerBrushOn, 0.62f, 0.52f, 0.98f, "brush", () =>
             {
                 world.LayerBrushOn = !world.LayerBrushOn;
@@ -1184,12 +1194,12 @@ static unsafe partial class Program
                            0.44f, 0.80f, 1.0f, "snowman", () => world.SpawnBigSnowman());
             DrawActionTile(b, pad + 20f + aw, 365f, aw, ah, "launch_sg", "Launch Gift Sleigh", "Flies Santa sleigh & drops parachute gift",
                            0.96f, 0.42f, 0.46f, "sleigh", () => world.LaunchGiftSleigh());
-            DrawActionTile(b, pad + 10f, 415f, aw, ah, "rem_layer", "-1 Snow Layer", "Smoothly peels one layer across desktop",
+            DrawActionTile(b, pad + 10f, 415f, aw, ah, "rem_layer", "-1 Snow Layer", "Gently removes one snow layer",
                            0.98f, 0.82f, 0.34f, "layer", () => world.RemoveSnowLayer());
-            DrawActionTile(b, pad + 20f + aw, 415f, aw, ah, "clr_r", "Clear All Snow", "Resets snow, piles & active balls cleanly",
+            DrawActionTile(b, pad + 20f + aw, 415f, aw, ah, "clr_r", "Clear All Snow", "Clears all snow, piles & snowballs",
                            0.62f, 0.68f, 0.90f, "clear", () => { EndDrag(); world.ClearAll(); });
-            string smLayerTag = (40f * world.SnowmanScale <= SnowWorld.ForegroundSnowmanMaxR) ? "Front" : "Behind Win";
-            DrawSlider(b, pad + 10f, 469f, innerW - 20f, 40f, "sl_sm_size", "Snowman Ball Size", $"{world.SnowmanScale:0.00}x ({smLayerTag})",
+            string smLayerTag = (40f * world.SnowmanScale <= SnowWorld.ForegroundSnowmanMaxR) ? "Front" : "Behind";
+            DrawSlider(b, pad + 10f, 469f, innerW - 20f, 40f, "sl_sm_size", "Snowman Size", $"{world.SnowmanScale:0.00}x ({smLayerTag})",
                        (world.SnowmanScale - 0.35f) / 1.45f, t01 =>
             {
                 float val = MathF.Round((0.35f + t01 * 1.45f) * 100f) / 100f;
@@ -1199,39 +1209,39 @@ static unsafe partial class Program
 
             // Mini How-To-Play Panel
             DrawPanel(b, pad, 530f, innerW, 66f, 13f);
-            AddText(pad + 12f, 536f, innerW - 24f, 15f, "QUICK PLAY TIPS", GdiColor(178, 186, 214), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            AddText(pad + 14f, 554f, innerW - 28f, 18f, "•  Gulail (behind windows): Drag pouch to shoot, or drag bottom handle to move anywhere.",
+            AddText(pad + 12f, 536f, innerW - 24f, 15f, "HOW TO PLAY", GdiColor(178, 186, 214), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            AddText(pad + 14f, 554f, innerW - 28f, 18f, "•  Snowballs: Roll on snow, stack 3 high, or tap a ball to burst back to snow.",
                     GdiColor(220, 228, 246), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            AddText(pad + 14f, 573f, innerW - 28f, 18f, "•  Depth Rule: Cars & Buddies stay in front; large snowmen move behind open windows.",
+            AddText(pad + 14f, 573f, innerW - 28f, 18f, "•  Gulail: Drag pouch back & release to shoot snowmen, gifts, bells, cars & pets!",
                     GdiColor(176, 188, 214), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-            AddText(pad, 602f, innerW, 18f, "Tip: Turn on Physics settings in the next tab for trails, splashes & layer depth", GdiColor(168, 174, 198), fontSmall);
+            AddText(pad, 602f, innerW, 18f, "Tip: Open Effects tab to customize snow thickness, trails & cursor splash", GdiColor(168, 174, 198), fontSmall);
         }
-        else if (activeTab == 2) // Physics
+        else if (activeTab == 2) // Effects
         {
             // Panel 1: Cursor & Window Interaction
             DrawPanel(b, pad, 88f, innerW, 136f, 13f);
-            AddText(pad + 12f, 97f, innerW - 24f, 15f, "CURSOR & WINDOW INTERACTION", GdiColor(178, 186, 214), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            AddText(pad + 12f, 97f, innerW - 24f, 15f, "MOUSE & WINDOW REACTIONS", GdiColor(178, 186, 214), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             float pw2 = (innerW - 30f) / 2f, ph2 = 44f;
-            DrawFeatureCard(b, pad + 10f, 118f, pw2, ph2, "sweep", "Mouse Sweep", "Scatter snow & splash puddles",
+            DrawFeatureCard(b, pad + 10f, 118f, pw2, ph2, "sweep", "Mouse Sweep", "Brush snow & splash puddles",
                             world.MouseSweepOn, 0.48f, 0.78f, 1.0f, "sweep", () =>
             {
                 world.MouseSweepOn = !world.MouseSweepOn;
                 SaveSetting("mouseSweep", world.MouseSweepOn);
             }, compact: true);
-            DrawFeatureCard(b, pad + 20f + pw2, 118f, pw2, ph2, "shake", "Window Shake", "Shake window for snowballs",
+            DrawFeatureCard(b, pad + 20f + pw2, 118f, pw2, ph2, "shake", "Window Shake", "Shake window to drop snow cascades",
                             world.WindowShakeOn, 0.62f, 0.56f, 0.98f, "shake", () =>
             {
                 world.WindowShakeOn = !world.WindowShakeOn;
                 SaveSetting("winShake", world.WindowShakeOn);
             }, compact: true);
-            DrawFeatureCard(b, pad + 10f, 169f, pw2, ph2, "clickb", "Click Burst", "Click desktop to burst particles",
+            DrawFeatureCard(b, pad + 10f, 169f, pw2, ph2, "clickb", "Click Burst", "Click desktop for sparkle burst",
                             world.ClickBurstOn, 0.98f, 0.76f, 0.28f, "burst", () =>
             {
                 world.ClickBurstOn = !world.ClickBurstOn;
                 SaveSetting("clickBurst", world.ClickBurstOn);
             }, compact: true);
-            DrawFeatureCard(b, pad + 20f + pw2, 169f, pw2, ph2, "foot_on", "Footprints & Drips", "Trail steps & melting roof drips",
+            DrawFeatureCard(b, pad + 20f + pw2, 169f, pw2, ph2, "foot_on", "Footprints & Drips", "Pet footprints & dripping roof edges",
                             world.FootprintsOn, 0.38f, 0.86f, 0.74f, "foot", () =>
             {
                 world.FootprintsOn = !world.FootprintsOn;
@@ -1240,23 +1250,23 @@ static unsafe partial class Program
 
             // Panel 2: Trail, Splash & Radius
             DrawPanel(b, pad, 234f, innerW, 176f, 13f);
-            AddText(pad + 12f, 243f, innerW - 24f, 15f, "MOUSE TRAIL & SPLASH PHYSICS", GdiColor(178, 186, 214), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            AddText(pad + 12f, 243f, innerW - 24f, 15f, "CURSOR TRAIL & SPLASH", GdiColor(178, 186, 214), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-            AddText(pad + 12f, 262f, innerW - 24f, 15f, "Trail Style", GdiColor(198, 204, 224), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            AddText(pad + 12f, 262f, innerW - 24f, 15f, "Cursor Trail", GdiColor(198, 204, 224), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             DrawSegmented(b, pad + 10f, 279f, innerW - 20f, 32f, "trail", new[] { "None", "Snowdust", "Sparkles", "Bubbles" }, world.MouseTrailMode, idx =>
             {
                 world.MouseTrailMode = idx;
                 SaveSettingRaw("trail", idx.ToString());
             });
 
-            AddText(pad + 12f, 316f, innerW - 24f, 15f, "Splash & Push Force", GdiColor(198, 204, 224), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            AddText(pad + 12f, 316f, innerW - 24f, 15f, "Splash Strength", GdiColor(198, 204, 224), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             DrawSegmented(b, pad + 10f, 333f, innerW - 20f, 32f, "splash", new[] { "Off", "Low", "Normal", "High" }, world.SplashLevel, idx =>
             {
                 world.SplashLevel = idx;
                 SaveSettingRaw("sweepSplash", idx.ToString());
             });
 
-            DrawSlider(b, pad + 10f, 371f, innerW - 20f, 31f, "sl_mrad", "Mouse Radius", $"{(int)MathF.Round(world.MouseRadius)}px",
+            DrawSlider(b, pad + 10f, 371f, innerW - 20f, 31f, "sl_mrad", "Brush Size", $"{(int)MathF.Round(world.MouseRadius)}px",
                        (world.MouseRadius - 20f) / 120f, t01 =>
             {
                 world.MouseRadius = MathF.Round(20f + t01 * 120f);
@@ -1267,16 +1277,16 @@ static unsafe partial class Program
             DrawPanel(b, pad, 420f, innerW, 148f, 13f);
             if (world.FullScreenSnowOn)
             {
-                AddText(pad + 12f, 429f, innerW - 24f, 15f, "SNOW & WATER LAYER DEPTH — AUTO (FULL-SCREEN SNOW ON)", GdiColor(136, 206, 248), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-                float bx = (pad + innerW * 0.5f) * scale, by = 482f * scale;
-                Render.RoundRect(b, popW, popH, bx, by, (innerW - 20f) * 0.5f * scale, 28f * scale, 10f * scale, 0, bx, by, 0.09f, 0.12f, 0.19f, 0.85f);
+                AddText(pad + 12f, 429f, innerW - 24f, 15f, "SNOW HEIGHT — AUTO (FULL-SCREEN SNOW ON)", GdiColor(136, 206, 248), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                float bx = (pad + innerW * 0.5f) * popScale, by = 482f * popScale;
+                Render.RoundRect(b, popW, popH, bx, by, (innerW - 20f) * 0.5f * popScale, 28f * popScale, 10f * popScale, 0, bx, by, 0.09f, 0.12f, 0.19f, 0.85f);
                 string autoNote = world.FullSnowAutoClearing
-                    ? "Car is currently auto-clearing full-screen snow layer-by-layer..."
-                    : "Custom depth is paused while Full-Screen Snow builds & triggers the car automatically.";
+                    ? "Car is auto-clearing full-screen snow layer-by-layer..."
+                    : "Manual height is paused while Full-Screen Snow fills screen.";
                 AddText(pad + 18f, 456f, innerW - 36f, 52f, autoNote, GdiColor(176, 224, 255), fontSmall, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
                 DrawCard(b, pad + 120f, 520f, innerW - 240f, 34f, 9, false, "ph_fs_off");
-                AddText(pad + 120f, 520f, innerW - 240f, 34f, "Return to Manual Layer Depth", GdiColor(246, 248, 255), fontSmall);
+                AddText(pad + 120f, 520f, innerW - 240f, 34f, "Turn Off Full-Screen Snow", GdiColor(246, 248, 255), fontSmall);
                 popHits.Add((pad + 120f, 520f, innerW - 240f, 34f, "ph_fs_off", () =>
                 {
                     world.SetFullScreenSnow(false);
@@ -1287,8 +1297,8 @@ static unsafe partial class Program
             }
             else
             {
-                AddText(pad + 12f, 429f, innerW - 24f, 15f, "SNOW & WATER LAYER DEPTH", GdiColor(178, 186, 214), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-                AddText(pad + 12f, 449f, innerW - 24f, 15f, "Depth Preset", GdiColor(198, 204, 224), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                AddText(pad + 12f, 429f, innerW - 24f, 15f, "SNOW & WATER THICKNESS", GdiColor(178, 186, 214), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                AddText(pad + 12f, 449f, innerW - 24f, 15f, "Quick Preset", GdiColor(198, 204, 224), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
                 DrawSegmented(b, pad + 10f, 467f, innerW - 20f, 34f, "layerw", new[] { "Thin", "Normal", "Thick", "Deep" }, world.LayerLevel, idx =>
                 {
                     world.SetLayerLevel(idx);
@@ -1296,7 +1306,7 @@ static unsafe partial class Program
                     settings["layerScale"] = world.CustomLayerScale.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
                     FlushSettings();
                 });
-                DrawSlider(b, pad + 10f, 513f, innerW - 20f, 36f, "sl_layer", "Custom Depth", $"{world.CustomLayerScale:0.00}x",
+                DrawSlider(b, pad + 10f, 513f, innerW - 20f, 36f, "sl_layer", "Thickness", $"{world.CustomLayerScale:0.00}x",
                            (world.CustomLayerScale - 0.30f) / 4.70f, t01 =>
                 {
                     float val = MathF.Round((0.30f + t01 * 4.70f) * 100f) / 100f;
@@ -1306,9 +1316,9 @@ static unsafe partial class Program
                 });
             }
 
-            AddText(pad, 582f, innerW, 20f, "Tip: Scroll mouse wheel over any slider bar to fine-tune values smoothly", GdiColor(168, 174, 198), fontSmall);
+            AddText(pad, 582f, innerW, 20f, "Tip: Use your mouse wheel over any slider for smooth adjustments", GdiColor(168, 174, 198), fontSmall);
         }
-        else if (activeTab == 3) // Vehicles & Boats
+        else if (activeTab == 3) // Cars & Boats
         {
             DrawPanel(b, pad, 88f, innerW, 152f, 13f);
             float mw4 = (innerW - 38f) / 4f;
@@ -1323,18 +1333,18 @@ static unsafe partial class Program
                 if (world.BoatsOn && world.BoatCount == 0) { world.BoatCount = 3; SaveSettingRaw("boatCount", "3"); }
                 SaveSetting("boatsOn", world.BoatsOn);
             });
-            DrawMiniToggle(b, pad + 22f + mw4 * 2f, 96f, mw4, 30f, "bud_v_on", "Buddies", world.EffectiveBuddiesOn, () =>
+            DrawMiniToggle(b, pad + 22f + mw4 * 2f, 96f, mw4, 30f, "bud_v_on", "Show Pets", world.EffectiveBuddiesOn, () =>
             {
                 world.ToggleBuddiesUser();
                 SaveSetting("buddiesOn", world.BuddiesOn);
             });
-            DrawMiniToggle(b, pad + 28f + mw4 * 3f, 96f, mw4, 30f, "ramp_on", "Ramp Jump", world.RampJumpOn, () =>
+            DrawMiniToggle(b, pad + 28f + mw4 * 3f, 96f, mw4, 30f, "ramp_on", "Jump Ramp", world.RampJumpOn, () =>
             {
                 world.RampJumpOn = !world.RampJumpOn;
                 SaveSetting("rampJump", world.RampJumpOn);
             });
 
-            DrawSegmented(b, pad + 10f, 131f, innerW - 20f, 28f, "veh_auto", new[] { "Auto (Water=Boats, Snow=Car)", "Manual Car On" }, world.VehicleAuto ? 0 : 1, idx =>
+            DrawSegmented(b, pad + 10f, 131f, innerW - 20f, 28f, "veh_auto", new[] { "Auto (Rain=Boats, Snow=Car)", "Always Show Car" }, world.VehicleAuto ? 0 : 1, idx =>
             {
                 world.VehicleAuto = idx == 0;
                 SaveSetting("vehicleAuto", world.VehicleAuto);
@@ -1382,12 +1392,12 @@ static unsafe partial class Program
 
             DrawPanel(b, pad, 246f, innerW, 234f, 13f);
             var autoVeh = world.AutoVehicleKindForWeather();
-            bool waterTookCar = world.WaterBoatsActive && (world.HasWeather(SceneKind.Rain) || world.HasWeather(SceneKind.Storm) || !world.HasWeather(SceneKind.Snow));
-            string vehHeader = !world.CraneOn ? "CHOOSE CAR (CAR MANUALLY OFF)"
+            bool anyRainNow = world.HasWeather(SceneKind.Rain) || world.HasWeather(SceneKind.Storm);
+            string vehHeader = !world.CraneOn ? "SNOW CAR STYLE (CAR CURRENTLY OFF)"
                 : (world.VehicleAuto
-                    ? (waterTookCar ? "WATER FILLED: BOATS ACTIVE (CAR AUTO-PARKED)"
-                        : (autoVeh.HasValue ? $"AUTO CAR ACTIVE: {autoVeh.Value} (TAP TO PICK MANUAL)" : "CAR AUTO-PARKED (CALM WEATHER)"))
-                    : "MANUAL CAR ACTIVE (RUNS EVEN WITH BOATS)");
+                    ? (anyRainNow ? "RAIN / STORM ACTIVE: BOATS ONLY ON WATER (NO CAR)"
+                        : (autoVeh.HasValue ? $"SNOW ACTIVE: {autoVeh.Value} ON DUTY (TAP TO PICK STYLE)" : "AUTO MODE: BOATS ON RAIN/STORM, CAR ON SNOW"))
+                    : "ALWAYS-ON CAR MODE (TAP TO PICK CAR STYLE)");
             AddText(pad + 12f, 252f, innerW - 24f, 15f, vehHeader, GdiColor(178, 186, 214), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
             (VehicleKind kind, string label, (float r, float g, float bl) col)[] vehs =
@@ -1408,39 +1418,37 @@ static unsafe partial class Program
                 int row = i / 3, col = i % 3;
                 float x = pad + 10f + col * (vw + vgapX), y = 272f + row * (vh + vgapY);
                 var (vk, nm, cc) = vehs[i];
-                bool act = world.EffectiveCraneOn && world.Crane.Kind == vk;
+                bool act = world.CraneOn && ((world.VehicleAuto && autoVeh.HasValue) ? autoVeh.Value == vk : world.ManualVehicleKind == vk);
                 string id = $"veh_{i}";
                 DrawCard(b, x, y, vw, vh, 10, act, id);
 
-                float mx = (x + vw * 0.5f) * scale, my = (y + 21f) * scale;
+                float mx = (x + vw * 0.5f) * popScale, my = (y + 21f) * popScale;
                 float bodyR = vk == VehicleKind.PoliceCar ? 0.14f : cc.r;
                 float bodyG = vk == VehicleKind.PoliceCar ? 0.16f : cc.g;
                 float bodyB = vk == VehicleKind.PoliceCar ? 0.22f : cc.bl;
-                Render.RoundRect(b, popW, popH, mx, my, 13.5f * scale, 4.8f * scale, 2.8f * scale, 0, mx, my, bodyR, bodyG, bodyB);
-                Render.RoundRect(b, popW, popH, mx - 1.5f * scale, my - 5.0f * scale, 6.6f * scale, 3.1f * scale, 1.8f * scale, 0, mx, my,
+                Render.RoundRect(b, popW, popH, mx, my, 13.5f * popScale, 4.8f * popScale, 2.8f * popScale, 0, mx, my, bodyR, bodyG, bodyB);
+                Render.RoundRect(b, popW, popH, mx - 1.5f * popScale, my - 5.0f * popScale, 6.6f * popScale, 3.1f * popScale, 1.8f * popScale, 0, mx, my,
                                  vk == VehicleKind.PoliceCar ? 0.94f : bodyR, vk == VehicleKind.PoliceCar ? 0.96f : bodyG, vk == VehicleKind.PoliceCar ? 0.99f : bodyB);
                 if (vk == VehicleKind.PoliceCar)
                 {
-                    Render.Circle(b, popW, popH, mx - 3.2f * scale, my - 8.4f * scale, 1.6f * scale, 1.0f, 0.20f, 0.22f);
-                    Render.Circle(b, popW, popH, mx + 0.5f * scale, my - 8.4f * scale, 1.6f * scale, 0.20f, 0.55f, 1.0f);
+                    Render.Circle(b, popW, popH, mx - 3.2f * popScale, my - 8.4f * popScale, 1.6f * popScale, 1.0f, 0.20f, 0.22f);
+                    Render.Circle(b, popW, popH, mx + 0.5f * popScale, my - 8.4f * popScale, 1.6f * popScale, 0.20f, 0.55f, 1.0f);
                 }
                 else if (vk == VehicleKind.FireTruck)
-                    Render.Line(b, popW, popH, mx - 8.5f * scale, my - 8.4f * scale, mx + 4.5f * scale, my - 8.4f * scale, 1.3f * scale, 0.88f, 0.90f, 0.94f);
+                    Render.Line(b, popW, popH, mx - 8.5f * popScale, my - 8.4f * popScale, mx + 4.5f * popScale, my - 8.4f * popScale, 1.3f * popScale, 0.88f, 0.90f, 0.94f);
                 else if (vk == VehicleKind.CyberTruck)
-                    Render.Line(b, popW, popH, mx + 7.5f * scale, my - 1.2f * scale, mx + 13.0f * scale, my - 1.2f * scale, 1.5f * scale, 0.42f, 0.95f, 1.0f);
+                    Render.Line(b, popW, popH, mx + 7.5f * popScale, my - 1.2f * popScale, mx + 13.0f * popScale, my - 1.2f * popScale, 1.5f * popScale, 0.42f, 0.95f, 1.0f);
                 else if (vk == VehicleKind.FormulaCar)
-                    Render.Line(b, popW, popH, mx - 13.5f * scale, my - 7.2f * scale, mx - 8.5f * scale, my - 7.2f * scale, 1.7f * scale, cc.r, cc.g, cc.bl);
+                    Render.Line(b, popW, popH, mx - 13.5f * popScale, my - 7.2f * popScale, mx - 8.5f * popScale, my - 7.2f * popScale, 1.7f * popScale, cc.r, cc.g, cc.bl);
 
-                Render.Circle(b, popW, popH, mx - 7.4f * scale, my + 5.2f * scale, 3.1f * scale, 0.12f, 0.13f, 0.16f);
-                Render.Circle(b, popW, popH, mx + 7.4f * scale, my + 5.2f * scale, 3.1f * scale, 0.12f, 0.13f, 0.16f);
+                Render.Circle(b, popW, popH, mx - 7.4f * popScale, my + 5.2f * popScale, 3.1f * popScale, 0.12f, 0.13f, 0.16f);
+                Render.Circle(b, popW, popH, mx + 7.4f * popScale, my + 5.2f * popScale, 3.1f * popScale, 0.12f, 0.13f, 0.16f);
 
                 AddText(x, y + 36f, vw, 20f, nm, act ? GdiColor(255, 255, 255) : GdiColor(218, 222, 236), fontSmall);
                 popHits.Add((x, y, vw, vh, id, () =>
                 {
-                    world.VehicleAuto = false;
                     world.ManualVehicleKind = vk;
                     world.Crane.Kind = vk;
-                    SaveSetting("vehicleAuto", false);
                     SaveSettingRaw("vehicle", ((int)vk).ToString());
                     if (!world.CraneOn) { world.SetCraneEnabled(true); SaveSetting("snowCrane", true); }
                 }));
@@ -1472,8 +1480,8 @@ static unsafe partial class Program
         {
             DrawPanel(b, pad, 88f, innerW, 122f, 13f);
             string budLbl = world.WaterBoatsActive && world.HasWaterLayer && world.BuddiesOn && !world.BuddiesWithBoatsOverride
-                ? "Weather Companions (Auto-Hidden: Boats On — Tap to Show)"
-                : "Weather Companions (Pick & Drag)";
+                ? "Desktop Pets (Hidden for Boats — Tap to Show)"
+                : "Desktop Pets (Pick & Drag)";
             DrawToggleRow(b, pad + 10f, 98f, innerW - 20f, 34f, "bud_on", budLbl, world.EffectiveBuddiesOn, null, () =>
             {
                 world.ToggleBuddiesUser();
@@ -1540,10 +1548,10 @@ static unsafe partial class Program
                 DrawCard(b, x, y, bw2, bh2, 10, act, id);
 
                 bool isFly = bk is CompanionKind.Bird or CompanionKind.Butterfly;
-                float ix = (x + 25f) * scale;
-                float iy = (y + (isFly ? 20f : 29f)) * scale;
+                float ix = (x + 25f) * popScale;
+                float iy = (y + (isFly ? 20f : 29f)) * popScale;
                 Render.DrawCompanion(b, popW, popH, bk, 0, 1, world.Time * 3.2f, 0f, 0f, false,
-                                     cc.r, cc.g, cc.bl, ac.r, ac.g, ac.bl, eff, world.Time, scale * 0.68f, ix, iy, world.BuddyHatsOn);
+                                     cc.r, cc.g, cc.bl, ac.r, ac.g, ac.bl, eff, world.Time, popScale * 0.68f, ix, iy, world.BuddyHatsOn);
 
                 AddText(x + 48f, y, bw2 - 56f, bh2, nm, act ? GdiColor(255, 255, 255) : GdiColor(218, 222, 236), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
                 int bit = 1 << i;
@@ -1655,13 +1663,13 @@ static unsafe partial class Program
                 SaveSetting("multiMon", multiMonitorOn);
                 ApplyOverlayBounds(resizeWorld: true);
             });
-            DrawMiniToggle(b, pad + 10f, 448f, pmw2, 36f, "fs_on", "FS Auto-Pause", autoPauseFsOn, () =>
+            DrawMiniToggle(b, pad + 10f, 448f, pmw2, 36f, "fs_on", "Fullscreen Pause", autoPauseFsOn, () =>
             {
                 autoPauseFsOn = !autoPauseFsOn;
                 SaveSetting("autoPauseFs", autoPauseFsOn);
                 if (!autoPauseFsOn) { fsClipActive = false; if (fsPaused) { fsPaused = false; ShowWindow(overlay, paused ? SW_HIDE : SW_SHOWNOACTIVATE); } }
             });
-            DrawMiniToggle(b, pad + 18f + pmw2, 448f, pmw2, 36f, "hz_tog", "144 Hz Smooth", highRefresh144, () =>
+            DrawMiniToggle(b, pad + 18f + pmw2, 448f, pmw2, 36f, "hz_tog", "Smooth High-FPS", highRefresh144, () =>
             {
                 highRefresh144 = !highRefresh144;
                 SaveSetting("hz144", highRefresh144);
@@ -1681,7 +1689,7 @@ static unsafe partial class Program
                 else { focusRemainingSec = 25 * 60f; focusTimerRunning = true; }
             }));
 
-            DrawMiniToggle(b, pad + mw2 + 10f, 508f, mw2, 38f, "hk_on", "Hotkey Ctrl+Shift+W", hotkeyOn, () =>
+            DrawMiniToggle(b, pad + mw2 + 10f, 508f, mw2, 38f, "hk_on", "Shortcut Ctrl+Shift+W", hotkeyOn, () =>
             {
                 hotkeyOn = !hotkeyOn;
                 SaveSetting("hotkeyOn", hotkeyOn);
@@ -1695,10 +1703,10 @@ static unsafe partial class Program
             // Panel 1: Hero Battery Status Card with Custom Vector Battery Gauge
             DrawPanel(b, pad, 88f, innerW, 88f, 13f);
             float bx0 = pad + 18f, by0 = 119f, bwBat = 44f, bhBat = 25f;
-            float bcx = (bx0 + bwBat * 0.5f) * scale, bcy = (by0 + bhBat * 0.5f) * scale;
-            Render.RoundRect(b, popW, popH, bcx, bcy, bwBat * 0.5f * scale, bhBat * 0.5f * scale, 5f * scale, 0, bcx, bcy, 0.56f, 0.62f, 0.76f, 0.85f);
-            Render.RoundRect(b, popW, popH, bcx, bcy, (bwBat * 0.5f - 1.5f) * scale, (bhBat * 0.5f - 1.5f) * scale, 3.6f * scale, 0, bcx, bcy, 0.08f, 0.09f, 0.14f, 0.96f);
-            Render.RoundRect(b, popW, popH, (bx0 + bwBat + 2.5f) * scale, bcy, 2.0f * scale, 5.5f * scale, 1.5f * scale, 0, 0, 0, 0.56f, 0.62f, 0.76f, 0.85f);
+            float bcx = (bx0 + bwBat * 0.5f) * popScale, bcy = (by0 + bhBat * 0.5f) * popScale;
+            Render.RoundRect(b, popW, popH, bcx, bcy, bwBat * 0.5f * popScale, bhBat * 0.5f * popScale, 5f * popScale, 0, bcx, bcy, 0.56f, 0.62f, 0.76f, 0.85f);
+            Render.RoundRect(b, popW, popH, bcx, bcy, (bwBat * 0.5f - 1.5f) * popScale, (bhBat * 0.5f - 1.5f) * popScale, 3.6f * popScale, 0, bcx, bcy, 0.08f, 0.09f, 0.14f, 0.96f);
+            Render.RoundRect(b, popW, popH, (bx0 + bwBat + 2.5f) * popScale, bcy, 2.0f * popScale, 5.5f * popScale, 1.5f * popScale, 0, 0, 0, 0.56f, 0.62f, 0.76f, 0.85f);
 
             float fillFrac = hasSystemBattery ? Math.Clamp(batteryPercent / 100f, 0.06f, 1f) : 1f;
             float maxInnerW = (bwBat - 6f) * fillFrac;
@@ -1707,15 +1715,15 @@ static unsafe partial class Program
                 : (batteryPercent <= 15 ? (0.96f, 0.32f, 0.36f) : (batteryPercent <= powerSaverThreshold ? (0.98f, 0.72f, 0.22f) : (0.28f, 0.84f, 0.62f)));
             if (maxInnerW > 1f)
             {
-                float fcx = (bx0 + 3f + maxInnerW * 0.5f) * scale;
-                Render.RoundRect(b, popW, popH, fcx, bcy, maxInnerW * 0.5f * scale, (bhBat * 0.5f - 3f) * scale, 2.5f * scale, 0, fcx, bcy, br, bg, bbl, 0.95f);
+                float fcx = (bx0 + 3f + maxInnerW * 0.5f) * popScale;
+                Render.RoundRect(b, popW, popH, fcx, bcy, maxInnerW * 0.5f * popScale, (bhBat * 0.5f - 3f) * popScale, 2.5f * popScale, 0, fcx, bcy, br, bg, bbl, 0.95f);
             }
             if (!hasSystemBattery || !onBattery)
             {
                 float lx = bcx, ly = bcy;
-                Render.Line(b, popW, popH, lx + 2f * scale, ly - 5f * scale, lx - 2.5f * scale, ly + 0.5f * scale, 1.5f * scale, 1f, 1f, 1f, 0.96f);
-                Render.Line(b, popW, popH, lx - 2.5f * scale, ly + 0.5f * scale, lx + 2.5f * scale, ly + 0.5f * scale, 1.4f * scale, 1f, 1f, 1f, 0.96f);
-                Render.Line(b, popW, popH, lx + 2.5f * scale, ly + 0.5f * scale, lx - 1.5f * scale, ly + 5.2f * scale, 1.5f * scale, 1f, 1f, 1f, 0.96f);
+                Render.Line(b, popW, popH, lx + 2f * popScale, ly - 5f * popScale, lx - 2.5f * popScale, ly + 0.5f * popScale, 1.5f * popScale, 1f, 1f, 1f, 0.96f);
+                Render.Line(b, popW, popH, lx - 2.5f * popScale, ly + 0.5f * popScale, lx + 2.5f * popScale, ly + 0.5f * popScale, 1.4f * popScale, 1f, 1f, 1f, 0.96f);
+                Render.Line(b, popW, popH, lx + 2.5f * popScale, ly + 0.5f * popScale, lx - 1.5f * popScale, ly + 5.2f * popScale, 1.5f * popScale, 1f, 1f, 1f, 0.96f);
             }
 
             string heroTitle = hasSystemBattery
@@ -1729,8 +1737,8 @@ static unsafe partial class Program
                     EffectivePowerSaving ? GdiColor(148, 236, 186) : GdiColor(174, 182, 208), fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
             float pillX = pad + innerW - 88f, pillY = 102f, pillW = 74f, pillH = 23f;
-            float pcx = (pillX + pillW * 0.5f) * scale, pcy = (pillY + pillH * 0.5f) * scale;
-            Render.RoundRect(b, popW, popH, pcx, pcy, pillW * 0.5f * scale, pillH * 0.5f * scale, 11.5f * scale, 0, pcx, pcy,
+            float pcx = (pillX + pillW * 0.5f) * popScale, pcy = (pillY + pillH * 0.5f) * popScale;
+            Render.RoundRect(b, popW, popH, pcx, pcy, pillW * 0.5f * popScale, pillH * 0.5f * popScale, 11.5f * popScale, 0, pcx, pcy,
                              EffectivePowerSaving ? 0.16f : 0.18f, EffectivePowerSaving ? 0.54f : 0.20f, EffectivePowerSaving ? 0.36f : 0.28f, 0.92f);
             AddText(pillX, pillY, pillW, pillH, EffectivePowerSaving ? "SAVING" : "NORMAL",
                     EffectivePowerSaving ? GdiColor(180, 255, 212) : GdiColor(198, 204, 224), fontSmall);
@@ -1739,13 +1747,13 @@ static unsafe partial class Program
             DrawPanel(b, pad, 186f, innerW, 208f, 13f);
             AddText(pad + 12f, 196f, innerW - 24f, 16f, "POWER SAVING CONTROLS", GdiColor(178, 186, 214), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-            DrawToggleRow(b, pad + 10f, 218f, innerW - 20f, 38f, "ps_man", "Power Saver Mode (Manual)", powerSaverManual, null, () =>
+            DrawToggleRow(b, pad + 10f, 218f, innerW - 20f, 38f, "ps_man", "Low Battery Mode (24 FPS)", powerSaverManual, null, () =>
             {
                 powerSaverManual = !powerSaverManual;
                 SaveSetting("powerSaver", powerSaverManual);
                 CheckPowerStatus(clock.Elapsed.TotalSeconds, force: true);
             });
-            DrawToggleRow(b, pad + 10f, 263f, innerW - 20f, 38f, "ps_auto", $"Auto-Enable on Battery (<= {powerSaverThreshold}%)", autoPowerSaverOn, null, () =>
+            DrawToggleRow(b, pad + 10f, 263f, innerW - 20f, 38f, "ps_auto", $"Auto-Save Battery (<= {powerSaverThreshold}%)", autoPowerSaverOn, null, () =>
             {
                 autoPowerSaverOn = !autoPowerSaverOn;
                 SaveSetting("autoPowerSaver", autoPowerSaverOn);
@@ -1763,8 +1771,8 @@ static unsafe partial class Program
             for (int ci = 0; ci < chips.Length; ci++)
             {
                 float chX = pad + 10f + ci * (chipW + chipGap), chY = 352f, chH = 28f;
-                float ccx = (chX + chipW * 0.5f) * scale, ccy = (chY + chH * 0.5f) * scale;
-                Render.RoundRect(b, popW, popH, ccx, ccy, chipW * 0.5f * scale, chH * 0.5f * scale, 8f * scale, 0, ccx, ccy,
+                float ccx = (chX + chipW * 0.5f) * popScale, ccy = (chY + chH * 0.5f) * popScale;
+                Render.RoundRect(b, popW, popH, ccx, ccy, chipW * 0.5f * popScale, chH * 0.5f * popScale, 8f * popScale, 0, ccx, ccy,
                                  EffectivePowerSaving ? 0.14f : 0.10f, EffectivePowerSaving ? 0.24f : 0.11f, EffectivePowerSaving ? 0.20f : 0.16f, 0.85f);
                 AddText(chX, chY, chipW, chH, chips[ci],
                         EffectivePowerSaving ? GdiColor(164, 244, 198) : GdiColor(156, 164, 188), fontSmall);

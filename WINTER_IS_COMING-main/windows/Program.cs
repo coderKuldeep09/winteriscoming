@@ -1102,17 +1102,15 @@ sealed class SnowWorld
         }
     }
 
-    public bool WaterBoatsActive => BoatsOn && !PowerSaving && BoatCount > 0 && HasWaterLayer;
+    public bool WaterBoatsActive => BoatsOn && !PowerSaving && BoatCount > 0 && HasWaterLayer && (HasWeather(SceneKind.Rain) || HasWeather(SceneKind.Storm));
 
     public VehicleKind? AutoVehicleKindForWeather()
     {
         bool anyRain = HasWeather(SceneKind.Rain) || HasWeather(SceneKind.Storm);
-        // Water filled (during Rain/Storm or non-Snow scenes) -> boats take over & auto car parks
-        if (WaterBoatsActive && (anyRain || !HasWeather(SceneKind.Snow))) return null;
-        if (HasWeather(SceneKind.Storm)) return VehicleKind.FireTruck;
-        if (HasWeather(SceneKind.Snow)) return VehicleKind.Bulldozer;
+        if (anyRain) return null; // Water weather (Rain or Storm) -> Boats ONLY, never Car
+        if (HasWeather(SceneKind.Snow))
+            return (ManualVehicleKind is VehicleKind.PoliceCar or VehicleKind.FireTruck) ? VehicleKind.Bulldozer : ManualVehicleKind;
         if (HasWeather(SceneKind.Leaves)) return VehicleKind.Tractor;
-        if (HasWeather(SceneKind.Rain)) return VehicleKind.PoliceCar;
         if (HasWeather(SceneKind.Confetti)) return VehicleKind.SportsCar;
         return null;
     }
@@ -1155,7 +1153,9 @@ sealed class SnowWorld
     public bool CraneDragging;
     float craneDragOx, craneDragOy, craneDragVx, craneDragVy;
     Snowball activeBall, dragBall;
-    float dragTx, dragTy, dragOx, dragOy, dragVx, dragVy;
+    float dragTx, dragTy, dragOx, dragOy, dragVx, dragVy, dragStartX, dragStartY;
+    double dragStartT;
+    Pile dragOrigPile;
     float lastMx = float.NaN;
 
     public SnowWorld(float w, float h)
@@ -3673,7 +3673,7 @@ sealed class SnowWorld
 
         if (!anyRain)
         {
-            float evap = (hasSnow ? 1.95f : (hasSun ? 0.85f : 0.42f)) * dt;
+            float evap = (hasSnow ? 3.2f : (hasSun ? 1.1f : 0.75f)) * dt;
             foreach (var p in Piles.Values) p.EvaporateWater(evap);
             for (int gi = 0; gi < Grounds.Count; gi++) Grounds[gi].EvaporateWater(evap);
         }
@@ -4360,14 +4360,37 @@ sealed class SnowWorld
             a = next;
         }
         foreach (var x in Stack(BaseOf(b))) x.Decor = 0;
-        b.Pile = null;
-        b.Below = null;
         b.Dragging = true;
         dragBall = b;
+        dragOrigPile = b.Pile;
+        dragStartT = t;
+        dragStartX = b.X;
+        dragStartY = b.Y;
+        b.Pile = null;
+        b.Below = null;
         activeBall = null;
         dragOx = b.X - mx; dragOy = b.Y - my;
         dragTx = mx; dragTy = my;
         dragVx = dragVy = 0;
+        return true;
+    }
+
+    public bool BurstBallAt(float mx, float my)
+    {
+        var b = BallAt(mx, my, foregroundOnly: IsPointInWindow(mx, my));
+        if (b == null) return false;
+        for (var a = Above(b); a != null;)
+        {
+            var next = Above(a);
+            a.Drop(Rnd.F(-50, 50), -Rnd.F(40, 100));
+            a = next;
+        }
+        foreach (var x in Stack(BaseOf(b))) x.Decor = 0;
+        var p = b.Pile ?? LandingSurface(b.X, b.Y - 2f, b.Y + b.R + 24f) ?? GroundFor(b.X, b.Y);
+        if (p != null) Splat(b, p);
+        if (activeBall == b) activeBall = null;
+        if (dragBall == b) { dragBall = null; b.Dragging = false; }
+        Balls.Remove(b);
         return true;
     }
 
@@ -4407,6 +4430,17 @@ sealed class SnowWorld
         if (b == null) return;
         dragBall = null;
         b.Dragging = false;
+        bool movedFar = MathF.Abs(b.X - dragStartX) >= 8f || MathF.Abs(b.Y - dragStartY) >= 8f;
+        bool quickTap = !movedFar && (t - dragStartT) < 0.25;
+        if (quickTap)
+        {
+            var sp = dragOrigPile ?? LandingSurface(b.X, b.Y - 2f, b.Y + b.R + 24f) ?? GroundFor(b.X, b.Y);
+            if (sp != null) Splat(b, sp);
+            Balls.Remove(b);
+            dragOrigPile = null;
+            return;
+        }
+        dragOrigPile = null;
         var target = StackTarget(b);
         if (target != null)
         {
@@ -9907,6 +9941,7 @@ static unsafe partial class Program
     static IntPtr popMemDC, popDib, popBits, fontNorm, fontSemi, fontSmall, fontHead;
     static int bw, bh, vx0, vy0, popW, popH;
     const float PopLogicalW = 560, PopLogicalH = 626;
+    static float popScale = 1.20f;
     static int activeTab = 0;   // 0=Scene, 1=Toys, 2=Physics, 3=Vehicles, 4=Buddies, 5=Focus, 6=Power
     static string hoverId = "";
     static string activeSlider = null;
@@ -10046,8 +10081,7 @@ static unsafe partial class Program
 
         uint dpi = GetDpiForWindow(overlay);
         scale = dpi > 0 ? dpi / 96f : 1;
-        popW = (int)MathF.Ceiling(PopLogicalW * scale);
-        popH = (int)MathF.Ceiling(PopLogicalH * scale);
+        UpdatePopupScale();
         popup = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, "WinterIsComingWnd", "WinterIsComing Menu",
                                 WS_POPUP, 0, 0, popW, popH, IntPtr.Zero, IntPtr.Zero, inst, IntPtr.Zero);
         int cornerPref = 2;   // DWMWCP_ROUND (Windows 11 rounded corners)
@@ -10129,8 +10163,11 @@ static unsafe partial class Program
         };
         if (Enum.IsDefined(typeof(VehicleKind), savedVeh))
         {
-            world.ManualVehicleKind = (VehicleKind)savedVeh;
-            world.Crane.Kind = (VehicleKind)savedVeh;
+            var mv = (VehicleKind)savedVeh;
+            if (world.VehicleAuto && (mv == VehicleKind.PoliceCar || mv == VehicleKind.FireTruck))
+                mv = VehicleKind.Bulldozer;
+            world.ManualVehicleKind = mv;
+            world.Crane.Kind = mv;
         }
         if (Enum.IsDefined(typeof(SceneKind), savedScene)) world.SetScene((SceneKind)savedScene);
         if (savedMixMode)
@@ -10350,8 +10387,33 @@ static unsafe partial class Program
         SetWindowPos(overlay, IntPtr.Zero, vx0, vy0, bw, bh, SWP_NOZORDER | SWP_NOACTIVATE);
         uint dpi = GetDpiForWindow(overlay);
         if (dpi > 0) scale = dpi / 96f;
+        if (popup != IntPtr.Zero)
+        {
+            int oldPW = popW, oldPH = popH;
+            UpdatePopupScale();
+            if (popW != oldPW || popH != oldPH)
+            {
+                CreatePopupResources();
+                SetWindowPos(popup, IntPtr.Zero, 0, 0, popW, popH, 0x0002 | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
         CreateSurface();
         if (resizeWorld && world != null) world.Resize(bw / scale, bh / scale);
+    }
+
+    static void UpdatePopupScale()
+    {
+        float desired = scale * 1.20f;
+        if (SystemParametersInfoW(SPI_GETWORKAREA, 0, out RECT wa, 0))
+        {
+            float waW = Math.Max(320, wa.Right - wa.Left);
+            float waH = Math.Max(320, wa.Bottom - wa.Top);
+            float maxFit = MathF.Min((waW - 24f) / PopLogicalW, (waH - 24f) / PopLogicalH);
+            desired = MathF.Min(desired, maxFit);
+        }
+        popScale = MathF.Max(scale * 0.90f, desired);
+        popW = (int)MathF.Ceiling(PopLogicalW * popScale);
+        popH = (int)MathF.Ceiling(PopLogicalH * popScale);
     }
 
     static void CheckFullscreenPause(double now)
@@ -10521,7 +10583,7 @@ static unsafe partial class Program
                     {
                         GetCursorPos(out POINT pt);
                         ScreenToClient(popup, ref pt);
-                        float lx = pt.X / scale, ly = pt.Y / scale;
+                        float lx = pt.X / popScale, ly = pt.Y / popScale;
                         bool slid = false;
                         for (int i = popSliders.Count - 1; i >= 0; i--)
                         {
@@ -10594,6 +10656,13 @@ static unsafe partial class Program
                 {
                     UpdateMouse();
                     if (world.MouseDown(mouseX, mouseY)) { dragging = true; SetCapture(overlay); }
+                }
+                return IntPtr.Zero;
+            case 0x0203: // WM_LBUTTONDBLCLK
+                if (hWnd == overlay)
+                {
+                    UpdateMouse();
+                    world.BurstBallAt(mouseX, mouseY);
                 }
                 return IntPtr.Zero;
             case WM_LBUTTONUP:
