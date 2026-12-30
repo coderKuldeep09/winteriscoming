@@ -741,7 +741,7 @@ sealed class Snowball
     public bool KeepDecorWhileFalling;
     public Pile Pile;              // the surface it rests on (null while falling, dragged or stacked)
     public Snowball Below;         // the ball it is stacked on (snowman), if any
-    public bool Falling, Dragging, Hidden;
+    public bool Falling, Dragging, Hidden, OffDesktop;
     public int Decor;              // 0 = plain, 1 = snowman head, 2 = snowman body
     public readonly Speck[] Specks;
 
@@ -761,6 +761,7 @@ sealed class Snowball
     {
         Falling = true;
         Dragging = false;
+        OffDesktop = false;
         Pile = null;
         Below = null;
         Vx = vx; Vy = vy;
@@ -4708,7 +4709,7 @@ sealed class SnowWorld
                 b.X += b.Vx * dt;
                 b.Y += b.Vy * dt;
                 b.Rot += b.Vx * dt / MathF.Max(6f, b.R);
-                var p = b.Vy > 0 ? LandingSurface(b.X, prevBottom, b.Y + b.R) : null;
+                var p = (!b.OffDesktop && b.Vy > 0) ? LandingSurface(b.X, prevBottom, b.Y + b.R) : null;
                 if (p != null)
                 {
                     if (!b.KeepDecorWhileFalling && b.Vy < 520f && MathF.Abs(b.Vx) < 420f)
@@ -4726,7 +4727,7 @@ sealed class SnowWorld
                     }
                     else { Splat(b, p); gone = true; }   // hard throws & knockdown snowballs burst into snow
                 }
-                else if (b.Y > H + b.R * 2 || b.X < -100 || b.X > W + 100) gone = true;
+                else if (b.Y > H + b.R * 2 || b.X < -MathF.Max(16f, b.R * 2f) || b.X > W + MathF.Max(16f, b.R * 2f)) gone = true;
             }
             else if (b.Dragging)
             {
@@ -5158,11 +5159,11 @@ sealed class SnowWorld
             }
         }
 
-        // Push any loose resting snowballs ahead of the blade; snowmen gently wobble and turn the vehicle
+        // Push any loose resting snowballs ahead of the blade & fling them cleanly off window/desktop edges; snowmen wobble and turn the vehicle
         foreach (var b in Balls)
         {
             if (b.Falling || b.Dragging || b.Pile != p || b.Below != null) continue;
-            if (MathF.Abs(b.X - newBlade) < b.R + 5f && (b.X - newX) * Crane.Dir > -4f)
+            if (MathF.Abs(b.X - newBlade) < b.R + 10f && (b.X - oldX) * Crane.Dir > -8f)
             {
                 if (Above(b) != null)
                 {
@@ -5175,10 +5176,25 @@ sealed class SnowWorld
                     break;
                 }
                 float targetX = newBlade + Crane.Dir * (b.R + 5f);
+                if (surfaceId == GroundId)
+                {
+                    GetGroundBounds(0f, out float gMin, out float gMax);
+                    if ((Crane.Dir < 0 && targetX <= gMin + b.R + 4f) || (Crane.Dir > 0 && targetX >= gMax - b.R - 4f))
+                    {
+                        b.Drop(Crane.Dir * 240f, -150f);
+                        b.OffDesktop = true;
+                        SpawnSplash(b.X, b.Y, 0.94f, 0.98f, 1.0f, 4, 14f, addRipple: false);
+                        continue;
+                    }
+                }
                 if (targetX < p.MinX + b.R * 0.4f || targetX > p.MinX + p.Width - b.R * 0.4f)
-                    b.Drop(Crane.Dir * 95f, -30f);
+                    b.Drop(Crane.Dir * 135f, -45f);
                 else
+                {
+                    float prevBX = b.X;
                     Roll(b, p, targetX);
+                    Push(b, prevBX, Crane.Dir, p);
+                }
             }
         }
     }
