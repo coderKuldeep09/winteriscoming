@@ -37,7 +37,7 @@ static class Cfg
     public const float InFrontFraction = 0.4f;     // share of the smallest layer that falls in front
     public const int FrameMs = 16;                 // timer interval (~60 fps)
     public const float BallStartRadius = 3;        // a new snowball starts this small
-    public const float BallMaxRadius = 44;         // and stops growing at this size (big snowmen!)
+    public const float BallMaxRadius = 22;         // balanced rolled snowball max size (44px diameter)
     public const int MaxBalls = 20;                // oldest resting snowballs are removed beyond this
     public const float LightSpacing = 22;          // distance between fairy light bulbs
     public const float LightSpan = 120;            // distance between the points where the wire is "hooked"
@@ -735,7 +735,7 @@ readonly record struct Speck(float Ang, float Dist, float Size, float Alpha);
 
 sealed class Snowball
 {
-    public float X, Y, R = Cfg.BallStartRadius;   // center (y down) and radius
+    public float X, Y, R = Cfg.BallStartRadius, BaseR;   // center (y down), radius and unscaled base radius
     public float Vx, Vy, Rot;
     public float WobbleAmp, WobblePhase, PopScale = 1f;
     public bool KeepDecorWhileFalling;
@@ -856,9 +856,9 @@ enum BoatKind { Sailboat = 0, PaperBoat = 1, Cruiser = 2, SpeedBoat = 3, PirateS
 
 sealed class WaterBoat
 {
-    public float X, Y, Vx, Speed, BobPhase, WindLean, JumpY, JumpVy, WakeTimer, DirTimer, ReverseTimer, PlayCooldown, FireCooldown, HitTimer, SinkTimer;
+    public float X, Y, Vx, Vy, Speed, BobPhase, WindLean, JumpY, JumpVy, WakeTimer, DirTimer, ReverseTimer, PlayCooldown, FireCooldown, HitTimer, SinkTimer;
     public float Scale = 0.15f;
-    public bool Shrinking;
+    public bool Shrinking, Falling;
     public int Dir = 1, Hp = 3;
     public BoatKind Kind = BoatKind.Sailboat;
     public long SurfaceId = -1;
@@ -997,9 +997,9 @@ sealed class SnowWorld
     public bool FullSnowAutoClearing, CraneWaitingForFullSnow;
     public float SlingX = 172f;
     public bool SlingDragging, SlingMoving;
-    float slingMoveOx;
+    float slingMoveOx, slingRollPauseUntil;
     public float SlingPullX, SlingPullY, SlingBandVib, SlingBandTime, SlingTilt, SlingReload = 1f;
-    public float SnowmanScale = 1.0f;
+    public float SnowmanScale = 0.30f;
     public const float ForegroundSnowmanMaxR = 17.5f;
     public readonly List<SlingProjectile> SlingShots = new();
     public readonly List<ParachuteGift> Gifts = new();
@@ -1037,9 +1037,9 @@ sealed class SnowWorld
     public bool SnowballsOn = true;
     public bool WindowShakeOn = true;
     public bool MouseSweepOn = true;
-    public float MouseRadius = 56f;  // continuous cursor sweep/hover radius (20..140 logical px)
+    public float MouseRadius = 23f;  // continuous cursor sweep/hover radius (20..140 logical px)
     public int MouseTrailMode = 2;   // 0=None, 1=Snowdust, 2=Sparkles (gold dust), 3=Bubbles
-    public int LayerLevel = 1;       // 0=Thin, 1=Normal, 2=Thick, 3=Deep
+    public int LayerLevel = 0;       // 0=Thin, 1=Normal, 2=Thick, 3=Deep
     public int SplashLevel = 2;      // 0=Off, 1=Low, 2=Normal, 3=High
     static readonly (int wBursts, int wDrops, float wProb, int sMax, float sProb, int lMax)[] SplashPresets =
     {
@@ -1048,7 +1048,7 @@ sealed class SnowWorld
         (2, 2, 0.42f, 2, 0.36f, 1),  // 2: Normal (balanced hover splash)
         (3, 3, 0.62f, 2, 0.52f, 2),  // 3: High (lively hover splash without heavy spray)
     };
-    public float CustomLayerScale = 1.0f; // continuous depth multiplier (0.30x..3.20x)
+    public float CustomLayerScale = 0.70f; // continuous depth multiplier (0.30x..5.00x)
     public float LayerScale => CustomLayerScale;
     public bool DimmerOn = false;
     public float DimmerStrength = 0.35f;
@@ -2732,7 +2732,7 @@ sealed class SnowWorld
         else { lastTrailX = mx; lastTrailY = my; }
 
         pollAcc += dt;
-        float pollInt = PowerSaving ? 0.65f : ((Program.GetAsyncKeyState(0x01) & 0x8000) != 0 ? (1f / 24f) : (1f / 10f));
+        float pollInt = PowerSaving ? 0.22f : (1f / 24f);
         if (pollAcc >= pollInt)
         {
             PollWindows(pollAcc, readWindows(), readGrounds());
@@ -2805,8 +2805,8 @@ sealed class SnowWorld
         else if (SlingDragging) StepSlingshotDrag(dt, mx, my);
         else if (!CraneDragging)
         {
-            if (SnowballsOn) UpdateRolling(mx, my);
-            else activeBall = null;
+            if (SnowballsOn && !IsUsingGulail(mx, my)) UpdateRolling(mx, my);
+            else { activeBall = null; lastMx = mx; }
             if (MouseSweepOn) SweepWithMouse(mx, my, dt);
         }
         prevSweepX = mx; prevSweepY = my;
@@ -2910,21 +2910,32 @@ sealed class SnowWorld
         if (!SlingAnchor(out float ax, out float ay, out float baseY)) return 0;
         float px = ax + SlingPullX, py = ay + SlingPullY;
         float dPouch = (mx - px) * (mx - px) + (my - py) * (my - py);
-        if (dPouch <= 38f * 38f) return 1;
-        if (MathF.Abs(mx - ax) <= 28f && my >= baseY - 28f && my <= baseY + 12f) return 2; // bottom base/handle -> move left/right
+        if (dPouch <= 40f * 40f) return 1;
+        if (MathF.Abs(mx - ax) <= 28f && my >= baseY - 22f && my <= baseY + 14f) return 2; // bottom base/handle -> move left/right
         float dFork = (mx - ax) * (mx - ax) + (my - (ay + 6f)) * (my - (ay + 6f));
         return dFork <= 34f * 34f ? 1 : 0;
     }
 
     bool HitSlingshot(float mx, float my) => HitSlingshotPart(mx, my) != 0;
 
+    bool IsUsingGulail(float mx, float my)
+    {
+        if (!EffectiveSlingshotOn) return false;
+        if (SlingDragging || SlingMoving || SlingShots.Count > 0 || t < slingRollPauseUntil) return true;
+        if (!IsPointInWindow(mx, my) && SlingAnchor(out float ax, out float ay, out float baseY))
+            return MathF.Abs(mx - ax) <= 105f && my >= ay - 80f && my <= baseY + 35f;
+        return false;
+    }
+
     void StepSlingshotMove(float mx)
     {
         SlingX = Math.Clamp(mx + slingMoveOx, 56f, MathF.Max(56f, W - 56f));
+        slingRollPauseUntil = t + 1.8f;
     }
 
     void StepSlingshotDrag(float dt, float mx, float my)
     {
+        slingRollPauseUntil = t + 2.0f;
         if (!SlingAnchor(out float ax, out float ay, out _)) { SlingDragging = false; SlingPullX = SlingPullY = 0f; return; }
         float dx = mx - ax, dy = my - ay;
         float d = MathF.Sqrt(dx * dx + dy * dy);
@@ -2956,13 +2967,13 @@ sealed class SnowWorld
     {
         if (!SlingAnchor(out float ax, out float ay, out _)) { SlingPullX = SlingPullY = 0f; return; }
         float len = MathF.Sqrt(SlingPullX * SlingPullX + SlingPullY * SlingPullY);
-        if (len >= 14f && SlingShots.Count < 18)
+        if (len >= 10f && SlingShots.Count < 18)
         {
             float power = Math.Clamp(len / 116f, 0.15f, 1f);
             SlingShots.Add(new SlingProjectile
             {
-                X = ax + SlingPullX,
-                Y = ay + SlingPullY,
+                X = Math.Clamp(ax + SlingPullX, 8f, W - 8f),
+                Y = Math.Clamp(ay + SlingPullY, 8f, H - 6f),
                 Vx = -SlingPullX * 12.6f,
                 Vy = -SlingPullY * 12.6f,
                 R = 8.5f + power * 4.0f,
@@ -2970,6 +2981,7 @@ sealed class SnowWorld
             SlingBandVib = Math.Clamp(power * 1.15f, 0.35f, 1.15f);
             SlingBandTime = 0f;
             SlingReload = 0f;
+            slingRollPauseUntil = t + 2.0f;
             SpawnSplash(ax, ay, 0.92f, 0.97f, 1.0f, 3, 12f, addRipple: false);
         }
         SlingPullX = SlingPullY = 0f;
@@ -2993,15 +3005,18 @@ sealed class SnowWorld
                 sh.X += sh.Vx * hdt;
                 sh.Y += sh.Vy * hdt;
 
-                // 1. Hit Snowballs / Snowmen (knock down snowmen!)
+                // 1. Hit Snowballs / Snowmen (after brief launch clearance so nearby balls at slingshot base don't block release)
                 Snowball hitBall = null;
-                for (int bi = Balls.Count - 1; bi >= 0; bi--)
+                if (sh.Age >= 0.045f)
                 {
-                    var b = Balls[bi];
-                    if (b.Hidden || (b.Falling && b.KeepDecorWhileFalling)) continue;
-                    float dx = sh.X - b.X, dy = sh.Y - b.Y;
-                    float rad = sh.R + b.R + 5f;
-                    if (dx * dx + dy * dy <= rad * rad) { hitBall = b; break; }
+                    for (int bi = Balls.Count - 1; bi >= 0; bi--)
+                    {
+                        var b = Balls[bi];
+                        if (b.Hidden || (b.Falling && b.KeepDecorWhileFalling)) continue;
+                        float dx = sh.X - b.X, dy = sh.Y - b.Y;
+                        float rad = sh.R + b.R + 5f;
+                        if (dx * dx + dy * dy <= rad * rad) { hitBall = b; break; }
+                    }
                 }
                 if (hitBall != null)
                 {
@@ -3095,7 +3110,7 @@ sealed class SnowWorld
                 }
 
                 // 8. Hit ground / window top snowbank
-                if (sh.Age > 0.08f && sh.Vy > 0)
+                if (sh.Age > 0.14f && sh.Vy > 0)
                 {
                     var p = LandingSurface(sh.X, prevY + sh.R, sh.Y + sh.R);
                     if (p != null)
@@ -3181,11 +3196,16 @@ sealed class SnowWorld
 
     public void SetSnowmanScale(float scale)
     {
-        float clamped = Math.Clamp(scale, 0.35f, 1.80f);
+        float clamped = Math.Clamp(scale, 0.15f, 1.80f);
         if (MathF.Abs(clamped - SnowmanScale) < 0.001f) return;
-        float ratio = clamped / MathF.Max(0.1f, SnowmanScale);
+        float prevScale = MathF.Max(0.1f, SnowmanScale);
         SnowmanScale = clamped;
-        foreach (var b in Balls) b.R = Math.Clamp(b.R * ratio, 5.5f, 76f);
+        foreach (var b in Balls)
+        {
+            if (b.BaseR <= 0f) b.BaseR = Math.Clamp(b.R / prevScale, 10f, Cfg.BallMaxRadius);
+            float maxR = (b.Decor == 0 && b.Below == null && Above(b) == null) ? 44f : 68f;
+            b.R = Math.Clamp(b.BaseR * clamped, 2.2f, maxR);
+        }
         foreach (var b in Balls)
             if (b.Below == null && b.Pile != null && !b.Falling && !b.Dragging)
                 b.Y = b.Pile.TopY - b.R + 1.5f;
@@ -3213,38 +3233,16 @@ sealed class SnowWorld
         if (g == null) return;
 
         float sm = SnowmanScale;
-        var baseBall = new Snowball { X = x, R = Math.Clamp(40f * sm, 8f, 76f), Pile = g, PopScale = 0.55f, WobbleAmp = 2.5f };
+        var baseBall = new Snowball { X = x, BaseR = 40f, R = Math.Clamp(40f * sm, 3.8f, 68f), Pile = g, PopScale = 0.55f, WobbleAmp = 2.5f };
         baseBall.Y = g.TopY - baseBall.R + 1.5f;
-        var midBall = new Snowball { X = x, R = Math.Clamp(31f * sm, 6.5f, 60f), Below = baseBall, Decor = 2, PopScale = 0.55f, WobbleAmp = 3.6f };
+        var midBall = new Snowball { X = x, BaseR = 31f, R = Math.Clamp(31f * sm, 3.0f, 54f), Below = baseBall, Decor = 2, PopScale = 0.55f, WobbleAmp = 3.6f };
         midBall.Y = baseBall.Y - baseBall.R * 0.86f - midBall.R * 0.80f;
-        var headBall = new Snowball { X = x, R = Math.Clamp(23f * sm, 5.5f, 46f), Below = midBall, Decor = 1, PopScale = 0.55f, WobbleAmp = 4.8f };
+        var headBall = new Snowball { X = x, BaseR = 23f, R = Math.Clamp(23f * sm, 2.4f, 42f), Below = midBall, Decor = 1, PopScale = 0.55f, WobbleAmp = 4.8f };
         headBall.Y = midBall.Y - midBall.R * 0.86f - headBall.R * 0.80f;
 
         Balls.Add(baseBall);
         Balls.Add(midBall);
         Balls.Add(headBall);
-
-        // Also place a tiny companion snowman that sits in front of windows until scaled above the limit
-        int snowmanCount = 0;
-        foreach (var ex in Balls) if (ex.Decor == 1 && !ex.Falling && !ex.Hidden) snowmanCount++;
-        if (snowmanCount < 2 && W > 680f)
-        {
-            float mx = Math.Clamp(W - 228f, x + 95f, W - 210f);
-            if (MathF.Abs(mx - x) < 75f) mx = Math.Clamp(x - 95f, 245f, W - 210f);
-            var mg = GroundForX(mx) ?? g;
-            if (mg != null && MathF.Abs(mx - x) >= 68f)
-            {
-                var mb = new Snowball { X = mx, R = Math.Clamp(15f * sm, 5.5f, 38f), Pile = mg, PopScale = 0.55f, WobbleAmp = 2.0f };
-                mb.Y = mg.TopY - mb.R + 1.5f;
-                var mm = new Snowball { X = mx, R = Math.Clamp(11.5f * sm, 4.5f, 30f), Below = mb, Decor = 2, PopScale = 0.55f, WobbleAmp = 2.8f };
-                mm.Y = mb.Y - mb.R * 0.86f - mm.R * 0.80f;
-                var mh = new Snowball { X = mx, R = Math.Clamp(8.5f * sm, 3.8f, 24f), Below = mm, Decor = 1, PopScale = 0.55f, WobbleAmp = 3.5f };
-                mh.Y = mm.Y - mm.R * 0.86f - mh.R * 0.80f;
-                Balls.Add(mb);
-                Balls.Add(mm);
-                Balls.Add(mh);
-            }
-        }
         TrimBalls(headBall);
         SpawnSplash(x, g.TopY - 40f, 0.94f, 0.98f, 1.0f, 10, 28f, addRipple: false);
     }
@@ -3543,7 +3541,19 @@ sealed class SnowWorld
             if (Crane.SurfaceId == id)
             {
                 Crane.SurfaceId = -1;
-                if (Crane.State == CraneState.Patrol) { Crane.State = CraneState.Falling; Crane.Vx = 0; Crane.Vy = 0; }
+                Crane.SurfaceOrderIndex = -1;
+                Crane.EdgePause = 0f;
+                if (Crane.State == CraneState.Patrol) { Crane.State = CraneState.Falling; Crane.Vx = 0; Crane.Vy = 55f; }
+            }
+            foreach (var bt in Boats)
+            {
+                if (bt.SurfaceId == id)
+                {
+                    bt.SurfaceId = -1;
+                    bt.Falling = true;
+                    bt.Shrinking = false;
+                    bt.Vy = MathF.Max(bt.Vy, 55f);
+                }
             }
             foreach (var b in Buddies)
             {
@@ -3569,8 +3579,16 @@ sealed class SnowWorld
                     Piles[r.Id] = new Pile(r.L, r.T, r.Width, Cfg.WindowPileMax, LayerScale);
                     if (Crane.SurfaceId == r.Id && Crane.State == CraneState.Patrol)
                     {
-                        if (isTopFlush) { Crane.SurfaceId = -1; Crane.State = CraneState.Falling; Crane.Vx = Crane.Vy = 0; }
+                        if (isTopFlush) { Crane.SurfaceId = -1; Crane.SurfaceOrderIndex = -1; Crane.EdgePause = 0f; Crane.State = CraneState.Falling; Crane.Vx = 0; Crane.Vy = 55f; }
                         else { Crane.X = Math.Clamp(Crane.X, r.L + 20, MathF.Max(r.L + 20, r.R - 20)); Crane.Y = r.T; }
+                    }
+                    foreach (var bt in Boats)
+                    {
+                        if (bt.SurfaceId == r.Id && !bt.Falling)
+                        {
+                            if (isTopFlush) { bt.SurfaceId = -1; bt.Falling = true; bt.Shrinking = false; bt.Vy = MathF.Max(bt.Vy, 55f); }
+                            else { bt.X = Math.Clamp(bt.X, r.L + 16f, MathF.Max(r.L + 16f, r.R - 16f)); bt.Y = r.T; }
+                        }
                     }
                     foreach (var b in Buddies)
                     {
@@ -3593,6 +3611,14 @@ sealed class SnowWorld
                     {
                         Crane.X = Math.Clamp(Crane.X + dx, r.L + 20, MathF.Max(r.L + 20, r.R - 20));
                         Crane.Y = r.T;
+                    }
+                    foreach (var bt in Boats)
+                    {
+                        if (bt.SurfaceId == r.Id && !bt.Falling)
+                        {
+                            if (MathF.Abs(dy) > 12f && WindowShakeOn) { bt.SurfaceId = -1; bt.Falling = true; bt.Shrinking = false; bt.Vy = MathF.Max(bt.Vy, 35f); }
+                            else { bt.X = Math.Clamp(bt.X + dx, r.L + 16f, MathF.Max(r.L + 16f, r.R - 16f)); bt.Y += dy; }
+                        }
                     }
                     foreach (var b in Buddies)
                     {
@@ -4564,7 +4590,7 @@ sealed class SnowWorld
                     for (int k = c0; k <= c1; k++) if (!p.Occ[k] && p.H[k] > maxH) maxH = p.H[k];
                 }
                 if (c < 0 || maxH <= 0.35f) { activeBall = null; return; }
-                b = new Snowball { X = mx, Pile = p };
+                b = new Snowball { X = mx, Pile = p, BaseR = 14f, R = Math.Clamp(14f * SnowmanScale, 2.2f, 44f) };
                 b.Y = p.TopY + p.CornerDropAt(b.X) - b.R + 1.5f;
                 Balls.Add(b);
                 TrimBalls(b);
@@ -4597,12 +4623,13 @@ sealed class SnowWorld
     {
         float moved = newX - b.X;
         if (MathF.Abs(moved) <= 0.01f) return;
-        if (b.R < Cfg.BallMaxRadius)
+        if (b.BaseR <= 0f) b.BaseR = Math.Clamp(b.R / MathF.Max(0.1f, SnowmanScale), 12f, 38f);
+        if (b.BaseR < 38f)
         {
             float collected = 0;
             float from = MathF.Min(b.X, newX) - b.R * 0.8f;
             float to = MathF.Max(b.X, newX) + b.R * 0.8f;
-            float frac = MathF.Min(0.6f, 0.6f * MathF.Abs(moved) / (1.6f * b.R));
+            float frac = MathF.Min(0.6f, 0.6f * MathF.Abs(moved) / (1.6f * MathF.Max(2f, b.R)));
             int c0 = p.Col(MathF.Max(from, p.MinX)), c1 = p.Col(MathF.Min(to, p.MinX + p.Width - 0.1f));
             if (c0 >= 0 && c1 >= 0)
             {
@@ -4615,12 +4642,14 @@ sealed class SnowWorld
                 }
                 p.Dirty = true;
             }
-            // Ball area grows smoothly by the snow area it picked up
-            float area = MathF.PI * b.R * b.R + collected * Cfg.ColW * 2.15f;
-            b.R = MathF.Min(Cfg.BallMaxRadius, MathF.Sqrt(area / MathF.PI));
+            // Ball base area grows smoothly with rolled snow and displays scaled by SnowmanScale
+            float stepCollect = MathF.Min(collected, MathF.Max(6f, b.BaseR * 1.4f));
+            float area = MathF.PI * b.BaseR * b.BaseR + stepCollect * Cfg.ColW * 1.35f;
+            b.BaseR = MathF.Min(38f, MathF.Sqrt(area / MathF.PI));
+            b.R = Math.Clamp(b.BaseR * SnowmanScale, 2.2f, 44f);
         }
         b.X = newX;
-        b.Rot += moved / b.R;
+        b.Rot += moved / MathF.Max(2f, b.R);
     }
 
     /// The moving ball pushes any ball it touches in front of it; that ball can push the next one, and so on.
@@ -4876,7 +4905,7 @@ sealed class SnowWorld
         for (int i = 0; i < Order.Count; i++)
         {
             var w = Order[i];
-            if (w.Width < 110 || !Piles.TryGetValue(w.Id, out var p)) continue;
+            if (w.Width < 110 || !Piles.TryGetValue(w.Id, out var p) || p.HangDown) continue;
             if (FindSnowiestColumn(p, Crane.X, requireSnow ? 1.8f : Cfg.CraneMinSnow, out float sx))
             {
                 float clampedX = Math.Clamp(sx, p.MinX + 22, p.MinX + p.Width - 22);
@@ -4902,7 +4931,7 @@ sealed class SnowWorld
             for (int i = 0; i < Order.Count; i++)
             {
                 var w = Order[i];
-                if (w.Width < 110) continue;
+                if (w.Width < 110 || w.T < 16f) continue;
                 float cx = Math.Clamp(w.L + w.Width * 0.5f, w.L + 22, w.R - 22);
                 if (!IsPointOccluded(cx, w.T - 12, i))
                 {
@@ -5231,8 +5260,8 @@ sealed class SnowWorld
                 for (int i = 0; i < Order.Count; i++)
                 {
                     var w = Order[i];
-                    if (w.Width < 90 || Crane.X < w.L + 12 || Crane.X > w.R - 12) continue;
-                    if (prevY <= w.T && Crane.Y >= w.T && !IsPointOccluded(Crane.X, w.T - 10, i))
+                    if (w.Width < 90 || w.T < 16f || Crane.X < w.L + 12 || Crane.X > w.R - 12) continue;
+                    if (prevY <= w.T + 2f && Crane.Y >= w.T && !IsPointOccluded(Crane.X, w.T - 10, i))
                     {
                         Crane.X = Math.Clamp(Crane.X, w.L + 20, w.R - 20);
                         Crane.Y = w.T;
@@ -5267,11 +5296,15 @@ sealed class SnowWorld
             return;
         }
 
-        if (!TryGetSurface(Crane.SurfaceId, out var p, out int orderIdx, Crane.X))
+        if (!TryGetSurface(Crane.SurfaceId, out var p, out int orderIdx, Crane.X)
+            || (Crane.SurfaceId != GroundId && (p.HangDown || Crane.X < p.MinX - 8f || Crane.X > p.MinX + p.Width + 8f)))
         {
             Crane.SurfaceId = -1;
+            Crane.SurfaceOrderIndex = -1;
+            Crane.EdgePause = 0f;
             Crane.State = CraneState.Falling;
-            Crane.Vx = Crane.Vy = 0;
+            Crane.Vx = 0;
+            Crane.Vy = MathF.Max(Crane.Vy, 55f);
             return;
         }
         Crane.SurfaceOrderIndex = orderIdx;
@@ -5751,6 +5784,68 @@ sealed class SnowWorld
                 if (Rnd.F(0, 1) < dt * 7f)
                     SpawnSplash(bt.X + Rnd.F(-8f, 8f), bt.Y - 2f, 0.88f, 0.96f, 1.0f, 2, 11f, addRipple: true, waterSplash: true);
                 if (bt.SinkTimer <= 0f || bt.Scale <= 0.04f) { Boats.RemoveAt(i); continue; }
+                continue;
+            }
+
+            if (bt.Falling)
+            {
+                float prevY = bt.Y;
+                bt.Vy += Cfg.Gravity * 0.90f * dt;
+                bt.Vx *= MathF.Max(0f, 1f - 1.2f * dt);
+                bt.X = Math.Clamp(bt.X + bt.Vx * dt, 18f, W - 18f);
+                bt.Y += bt.Vy * dt;
+                bt.BobPhase += dt * 4.2f;
+                bt.Scale = MathF.Min(1f, bt.Scale + dt * 1.8f);
+                if (bt.Vy > 0f)
+                {
+                    bool landed = false;
+                    for (int pass = 0; pass < 2 && !landed; pass++)
+                    {
+                        for (int si = 0; si < spans.Count; si++)
+                        {
+                            var sp = spans[si];
+                            if ((pass == 0) != (sp.surfId != GroundId)) continue;
+                            if (bt.X < sp.minX - 10f || bt.X > sp.maxX + 10f) continue;
+                            int colF = Math.Clamp(sp.pile.Col(bt.X), 0, sp.pile.Count - 1);
+                            float surfY = sp.pile.TopY + sp.pile.CornerDropAt(bt.X) - MathF.Max(0.35f, sp.pile.W[colF]);
+                            if (prevY <= surfY + 6f && bt.Y >= surfY)
+                            {
+                                bt.SurfaceId = sp.surfId;
+                                bt.Falling = false;
+                                bt.Vy = 0f;
+                                bt.Y = surfY;
+                                bt.Shrinking = desired == 0;
+                                SpawnSplash(bt.X, surfY, 0.88f, 0.96f, 1.0f, 5, 16f, addRipple: true, waterSplash: true);
+                                landed = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!landed)
+                    {
+                        var g = GroundFor(bt.X, bt.Y);
+                        float gY = g != null ? g.TopY - 1f : H - 1f;
+                        if (bt.Y >= gY)
+                        {
+                            bt.Y = gY;
+                            bt.Vy = 0f;
+                            bt.Falling = false;
+                            bt.SurfaceId = GroundId;
+                            bt.Shrinking = true;
+                            bt.Scale = MathF.Min(bt.Scale, 0.45f);
+                            SpawnSplash(bt.X, gY, 0.88f, 0.96f, 1.0f, 4, 14f, addRipple: true, waterSplash: true);
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if (bt.SurfaceId != GroundId && (!TryGetSurface(bt.SurfaceId, out var curSurf, out _, bt.X) || curSurf.HangDown))
+            {
+                bt.SurfaceId = -1;
+                bt.Falling = true;
+                bt.Shrinking = false;
+                bt.Vy = MathF.Max(bt.Vy, 55f);
                 continue;
             }
 
@@ -7188,19 +7283,19 @@ unsafe static class Render
         for (int sx = -1; sx <= 1; sx += 2)
         {
             float ex = cx + sx * R * 0.30f, ey = cy - R * 0.16f;
-            float er = MathF.Max(1.2f * s, R * 0.10f);
+            float er = MathF.Max(0.65f * s, R * 0.11f);
             Circle(buf, bw, bh, ex, ey, er, 0.08f, 0.09f, 0.12f);
-            Circle(buf, bw, bh, ex - er * 0.28f, ey - er * 0.28f, MathF.Max(0.5f * s, er * 0.34f), 1f, 1f, 1f, 0.92f);
+            Circle(buf, bw, bh, ex - er * 0.28f, ey - er * 0.28f, MathF.Max(0.30f * s, er * 0.34f), 1f, 1f, 1f, 0.92f);
         }
         // 3D-shaded carrot nose
         Triangle(buf, bw, bh, cx + R * 0.02f, cy - R * 0.02f, cx + R * 0.80f, cy + R * 0.08f, cx + R * 0.02f, cy + R * 0.16f,
                  0.98f, 0.50f, 0.12f);
-        Line(buf, bw, bh, cx + R * 0.08f, cy + R * 0.02f, cx + R * 0.58f, cy + R * 0.06f, MathF.Max(0.8f * s, R * 0.04f), 1f, 0.76f, 0.38f, 0.75f);
+        Line(buf, bw, bh, cx + R * 0.08f, cy + R * 0.02f, cx + R * 0.58f, cy + R * 0.06f, MathF.Max(0.45f * s, R * 0.045f), 1f, 0.76f, 0.38f, 0.75f);
         for (int k = 0; k < 5; k++)
         {
             float a = MathF.PI * (1.2f + 0.15f * k);
             Circle(buf, bw, bh, cx + MathF.Cos(a) * R * 0.40f, cy - MathF.Sin(a) * R * 0.40f + R * 0.10f,
-                   MathF.Max(0.75f * s, R * 0.055f), 0.1f, 0.1f, 0.12f);
+                   MathF.Max(0.40f * s, R * 0.055f), 0.1f, 0.1f, 0.12f);
         }
         // Red-and-white striped scarf (matching the reel)
         RoundRect(buf, bw, bh, cx, cy + R * 0.82f, R * 0.86f, R * 0.17f, R * 0.13f, 0, cx, cy, 0.86f, 0.16f, 0.20f);
@@ -8175,10 +8270,10 @@ unsafe static class Render
         if (w.SlingDragging)
         {
             float pullLen = MathF.Sqrt(w.SlingPullX * w.SlingPullX + w.SlingPullY * w.SlingPullY);
-            if (pullLen >= 14f)
+            if (pullLen >= 10f)
             {
-                float vx = -w.SlingPullX * 11.4f, vy = -w.SlingPullY * 11.4f;
-                float g = Cfg.Gravity * 0.68f;
+                float vx = -w.SlingPullX * 12.6f, vy = -w.SlingPullY * 12.6f;
+                float g = Cfg.Gravity * 0.62f;
                 for (int d = 1; d <= 14; d++)
                 {
                     float dtDot = d * 0.048f;
@@ -8893,7 +8988,7 @@ unsafe static class Render
             var bt = w.Boats[i];
             if (!w.PropsInFront)
             {
-                bool onGround = bt.SurfaceId == SnowWorld.GroundId;
+                bool onGround = bt.SurfaceId == SnowWorld.GroundId || bt.SurfaceId == -1 || bt.Falling;
                 if (groundPass != onGround) continue;
             }
             int orderIdx = -1;
@@ -10116,7 +10211,7 @@ static unsafe partial class Program
         int savedMixPrimary = SettingInt("mixPrimary", (int)SceneKind.Snow);
         int savedLook = SettingInt("winLook", 0);
         int savedTrail = SettingInt("trail", 2);
-        int savedLayer = SettingInt("layerWidth", 1);
+        int savedLayer = SettingInt("layerWidth", 0);
         int savedSplash = SettingInt("sweepSplash", 2);
         int savedBuddy = SettingInt("buddyKind", 0);
         int savedBuddyCount = SettingInt("buddyCount", 5);
@@ -10157,7 +10252,7 @@ static unsafe partial class Program
             MouseTrailMode = Math.Clamp(savedTrail, 0, 3),
             SplashLevel = Math.Clamp(savedSplash, 0, 3),
             MouseSweepOn = SettingDefaultTrue("mouseSweep"),
-            MouseRadius = Math.Clamp(SettingInt("mouseRadius", 56), 20, 140),
+            MouseRadius = Math.Clamp(SettingInt("mouseRadius", 23), 20, 140),
             DimmerOn = Setting("dimmer"),
             DimmerStrength = savedDim == 0 ? 0.20f : (savedDim == 2 ? 0.55f : 0.35f),
         };
@@ -10190,16 +10285,16 @@ static unsafe partial class Program
             world.SlingX = savedSlingX;
         if (settings.TryGetValue("snowmanScale", out var smStr) && float.TryParse(smStr, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float savedSmScale))
             world.SetSnowmanScale(savedSmScale);
-        if (Enum.IsDefined(typeof(WindowLook), savedLook)) world.WinLook = (WindowLook)savedLook;
-        if (settings.TryGetValue("layerScale", out var lsStr) && float.TryParse(lsStr, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float savedLayerScale))
-            world.SetCustomLayerScale(savedLayerScale);
         else
+            world.SetSnowmanScale(0.30f);
+        if (Enum.IsDefined(typeof(WindowLook), savedLook)) world.WinLook = (WindowLook)savedLook;
+        else if (settings.ContainsKey("layerWidth"))
             world.SetLayerLevel(savedLayer);
+        else
+            world.SetCustomLayerScale(0.70f);
         world.SetFullScreenSnow(SettingDefaultTrue("fullScreenSnow"));
         SyncSceneWallpaper(force: true);
         SyncHotkey();
-        CheckPowerStatus(0.0, force: true);
-        CozySound.Sync(soundOn && !paused && !fsPaused && !EffectivePowerSaving, world.ActiveSoundMask, world.WallpaperScene, world.IntensityTier, world.CurrentWind);
         if (liveWeatherOn) TriggerLiveWeatherFetch();
 
         ShowWindow(overlay, SW_SHOWNOACTIVATE);
@@ -10662,7 +10757,11 @@ static unsafe partial class Program
                 if (hWnd == overlay)
                 {
                     UpdateMouse();
-                    world.BurstBallAt(mouseX, mouseY);
+                    if (!world.BurstBallAt(mouseX, mouseY) && world.MouseDown(mouseX, mouseY))
+                    {
+                        dragging = true;
+                        SetCapture(overlay);
+                    }
                 }
                 return IntPtr.Zero;
             case WM_LBUTTONUP:
@@ -11176,14 +11275,14 @@ static unsafe partial class Program
         world.SkyEffectsOn = true;
         world.DayTintOn = false;
         world.MouseSweepOn = true;
-        world.MouseRadius = 56f;
+        world.MouseRadius = 23f;
         world.SnowballsOn = true;
         world.WindowShakeOn = true;
         world.ClickBurstOn = true;
         world.CampfireOn = true;
         world.FootprintsOn = true;
         world.MouseTrailMode = 2;       // Golden sparkles
-        world.SetLayerLevel(1);         // Normal balanced snow/water depth
+        world.SetCustomLayerScale(0.70f); // Balanced snow/water depth default (0.70x)
         world.SplashLevel = 2;          // Normal splash
         world.SetCraneEnabled(true);
         world.VehicleAuto = true;
@@ -11199,6 +11298,7 @@ static unsafe partial class Program
         world.BuddyHatsOn = false;
         world.BuddyPlayOn = true;
         world.SetSlingshotEnabled(true);
+        world.SetSnowmanScale(0.30f);
         world.FestivePropsOn = true;
         world.SetFullScreenSnow(true);
         world.LayerBrushOn = false;
@@ -11267,6 +11367,7 @@ static unsafe partial class Program
         // Menus, right-click menus and other popups: no title bar, and owned by an app window, always on top
         // or never activated. Real app windows (even frameless ones) are none of these.
         long style = GetWindowLongPtrW(h, GWL_STYLE).ToInt64();
+        if ((style & 0x20000000L) != 0) return true;                         // minimized window
         bool hasCaption = (style & WS_CAPTION) == WS_CAPTION;
         bool owned = GetWindow(h, GW_OWNER) != IntPtr.Zero;
         if (!hasCaption && (owned || (ex & WS_EX_NOACTIVATE) != 0)) return true;
@@ -11282,6 +11383,7 @@ static unsafe partial class Program
             GetWindowRect(h, out rc);
         float l = (rc.Left - vx0) / scale, t = (rc.Top - vy0) / scale, r = (rc.Right - vx0) / scale, b = (rc.Bottom - vy0) / scale;
         if (r - l < 80 || b - t < 40) return true;
+        if (r <= 6f || l >= (bw / scale) - 6f || b <= 6f || t >= (bh / scale) - 6f) return true;
         bool isFullscreenLike = (r - l) >= (bw / scale) * 0.90f && (b - t) >= (bh / scale) * 0.90f;
         if (!hasCaption && (ex & WS_EX_TOPMOST) != 0 && !isFullscreenLike) return true;
         found.Add(new Win(h.ToInt64(), l, t, r, b));

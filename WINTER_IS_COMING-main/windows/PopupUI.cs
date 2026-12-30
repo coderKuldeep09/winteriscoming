@@ -389,7 +389,7 @@ static unsafe partial class Program
 
     static (float t01, string valLabel) GetLiveSliderInfo(string id) => id switch
     {
-        "sl_sm_size" => ((world.SnowmanScale - 0.35f) / 1.45f, $"{world.SnowmanScale:0.00}x ({((40f * world.SnowmanScale <= SnowWorld.ForegroundSnowmanMaxR) ? "Front" : "Behind")})"),
+        "sl_sm_size" => ((world.SnowmanScale - 0.15f) / 1.65f, $"{world.SnowmanScale:0.00}x ({((40f * world.SnowmanScale <= SnowWorld.ForegroundSnowmanMaxR) ? "Front" : "Behind")})"),
         "sl_mrad"    => ((world.MouseRadius - 20f) / 120f, $"{(int)MathF.Round(world.MouseRadius)}px"),
         "sl_layer"   => ((world.CustomLayerScale - 0.30f) / 4.70f, $"{world.CustomLayerScale:0.00}x"),
         "sl_amt"     => ((Cfg.TargetFlakes - 120f) / 1080f, $"{Cfg.TargetFlakes}"),
@@ -1188,7 +1188,7 @@ static unsafe partial class Program
 
             // Quick Actions Panel + Snowman Ball Size Slider
             DrawPanel(b, pad, 336f, innerW, 186f, 13f);
-            AddText(pad + 12f, 344f, innerW - 24f, 15f, "QUICK ACTIONS & SNOWMAN SIZE", GdiColor(178, 186, 214), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            AddText(pad + 12f, 344f, innerW - 24f, 15f, "QUICK ACTIONS & SNOWBALL / SNOWMAN SIZE", GdiColor(178, 186, 214), fontHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             float aw = (innerW - 30f) / 2f, ah = 44f;
             DrawActionTile(b, pad + 10f, 365f, aw, ah, "spawn_sm", "Spawn Snowman", "Drops snowman (tiny=front, big=behind)",
                            0.44f, 0.80f, 1.0f, "snowman", () => world.SpawnBigSnowman());
@@ -1199,10 +1199,10 @@ static unsafe partial class Program
             DrawActionTile(b, pad + 20f + aw, 415f, aw, ah, "clr_r", "Clear All Snow", "Clears all snow, piles & snowballs",
                            0.62f, 0.68f, 0.90f, "clear", () => { EndDrag(); world.ClearAll(); });
             string smLayerTag = (40f * world.SnowmanScale <= SnowWorld.ForegroundSnowmanMaxR) ? "Front" : "Behind";
-            DrawSlider(b, pad + 10f, 469f, innerW - 20f, 40f, "sl_sm_size", "Snowman Size", $"{world.SnowmanScale:0.00}x ({smLayerTag})",
-                       (world.SnowmanScale - 0.35f) / 1.45f, t01 =>
+            DrawSlider(b, pad + 10f, 469f, innerW - 20f, 40f, "sl_sm_size", "Snowball & Man", $"{world.SnowmanScale:0.00}x ({smLayerTag})",
+                       (world.SnowmanScale - 0.15f) / 1.65f, t01 =>
             {
-                float val = MathF.Round((0.35f + t01 * 1.45f) * 100f) / 100f;
+                float val = MathF.Round((0.15f + t01 * 1.65f) * 100f) / 100f;
                 world.SetSnowmanScale(val);
                 settings["snowmanScale"] = world.SnowmanScale.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
             });

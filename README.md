@@ -112,7 +112,7 @@ Interactive desktop toys, festive props, and quick snow actions:
 | **Full-Screen Snow** | Uncaps snow depth to fill the entire screen smoothly, then automatically dispatches a snow-clearing car layer-by-layer. |
 | **Layer Brush** | Turns your brush into a layer peeler to remove snow gently layer-by-layer (pauses accidental snowball rolling). |
 | **Quick Actions** | `Spawn Snowman`, `Launch Gift Sleigh`, `-1 Snow Layer`, and `Clear All Snow`. |
-| **Snowman Size (`0.35x – 1.80x`)** | Adjust snowman scale continuously; displays `(Front)` when tiny enough for foreground or `(Behind)` when larger snowmen tuck behind open windows. |
+| **Snowball & Snowman Size (`0.15x – 1.80x`)** | Adjust snowball and snowman scale continuously (default `0.30x`); displays `(Front)` when tiny enough for foreground or `(Behind)` when larger snowmen tuck behind open windows. |
 
 ---
 
@@ -126,8 +126,8 @@ Fine-tune cursor interaction physics, trails, splash strength, and snow/water th
 | **Click Burst** | Clicking the desktop spawns sparkle bursts and water ripples. |
 | **Footprints & Drips** | Pets leave footprints in snow; rain-soaked windows drip droplets cleanly from corners. |
 | **Cursor Trail** | Choose cursor motion trails: `None`, `Snowdust`, `Sparkles`, or `Bubbles`. |
-| **Splash Strength & Brush Size** | Set splash reaction (`Off`, `Low`, `Normal`, `High`) and cursor force/brush radius (`20px – 140px`, default `56px`). |
-| **Snow & Water Thickness** | Pick `Thin`, `Normal`, `Thick`, `Deep` presets or slide smoothly from **`0.30x` to `5.00x`** *(paused automatically while `Full-Screen Snow` is active)*. |
+| **Splash Strength & Brush Size** | Set splash reaction (`Off`, `Low`, `Normal`, `High`) and cursor force/brush radius (`20px – 140px`, default `23px`). |
+| **Snow & Water Thickness** | Pick `Thin`, `Normal`, `Thick`, `Deep` presets or slide smoothly from **`0.30x` to `5.00x`** (default `0.70x`; paused automatically while `Full-Screen Snow` is active). |
 
 ---
 
